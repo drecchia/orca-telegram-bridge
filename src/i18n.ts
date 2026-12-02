@@ -1,5 +1,6 @@
 // Texts the bridge sends to Telegram, in the language each bridge's `replyLanguage` chose.
-// Log entries and the panel stay English; only what the Telegram user reads is translated.
+// Log entries stay English; only what the Telegram user reads is translated here. The panel has its
+// own catalog in panel-i18n.ts, in Orca's UI language.
 
 export type ReplyLanguage = 'en' | 'pt-BR' | 'es' | 'zh-CN'
 
