@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.3](https://github.com/drecchia/orca-telegram-bridge/compare/v0.17.2...v0.17.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* stop mirroring Orca-side prompts and internal notes to Telegram ([#30](https://github.com/drecchia/orca-telegram-bridge/issues/30)) ([f843f84](https://github.com/drecchia/orca-telegram-bridge/commit/f843f841fb5a41eb393f7d242583255be11af82e))
+
 ## [0.17.2](https://github.com/drecchia/orca-telegram-bridge/compare/v0.17.1...v0.17.2) (2026-11-27)
 
 
