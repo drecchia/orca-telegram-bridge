@@ -1081,8 +1081,9 @@ test('sync never mirrors injected prompts or notices and sends only final, non-N
       { role: 'user', text: 'Typed in Orca' },
       { role: 'assistant', text: 'Done.' }
     ])
+    const leaked = sent.filter((text: string) => PROMPT_WORDS.test(text) || text.includes('Typed in Orca') || text.includes('NO_REPLY'))
+    assert.deepEqual(leaked, [])
     assert.deepEqual(sent, ['⏰ Check the balance.', 'Looked at it.', 'New version is live.', 'Done.'])
-    assert.equal(sent.some((t) => PROMPT_WORDS.test(t) || t.includes('Typed in Orca') || t.includes('NO_REPLY')), false)
   } finally {
     await controller.dispose()
     await worker.deactivate()
