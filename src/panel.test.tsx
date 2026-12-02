@@ -18,6 +18,7 @@ import type {
   SaveConfigInput
 } from './protocol'
 import { defaultRoles, type BridgeRole } from './roles'
+import { PANEL_LANGUAGES, panelLanguage, tp, type PanelLanguage } from './panel-i18n'
 
 const SELECT_BOT_HINT = 'Select a bot in the left sidebar to see its Telegram bridge.'
 const ALL_BRIDGES_NOTE = 'Showing all bridges: Orca did not say which bot is selected.'
@@ -2083,5 +2084,153 @@ test('the Groups switch for audit lines starts from the saved value and is saved
   await openEditor(view, 'b1')
   assert.equal(view.find(AUDIT_NOTICE)!.props.checked, true)
   assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+// Panel language: Orca's UI language (env.locale), independent of the Telegram reply language.
+test('panelLanguage maps Orca locales to the four panel languages, else English', () => {
+  const cases: Array<[string | undefined, PanelLanguage]> = [
+    ['en-US', 'en'],
+    ['pt-BR', 'pt-BR'],
+    ['pt-PT', 'pt-BR'],
+    ['pt', 'pt-BR'],
+    ['es-MX', 'es'],
+    ['es', 'es'],
+    ['zh-CN', 'zh-CN'],
+    ['zh-TW', 'zh-CN'],
+    ['zh_Hans', 'zh-CN'],
+    ['ZH-cn', 'zh-CN'],
+    ['fr-FR', 'en'],
+    ['de', 'en'],
+    ['', 'en'],
+    [undefined, 'en']
+  ]
+  for (const [locale, expected] of cases) assert.equal(panelLanguage(locale), expected, String(locale))
+})
+
+test('every panel language has the same messages, and the translations are not English', () => {
+  const en = tp('en')
+  const flat = (value: unknown, path = ''): Array<[string, string]> => {
+    if (typeof value === 'string') return [[path, value]]
+    if (typeof value === 'function') {
+      const call = value as (...args: unknown[]) => unknown
+      // Parameterized strings: try both a plural and a singular, a boolean and a string.
+      return [[path, String(call(2, 'x', true))], [path, String(call(1, 'x', false))]]
+    }
+    return Object.entries(value as object).flatMap(([k, v]) => flat(v, path ? `${path}.${k}` : k))
+  }
+  const base = flat(en)
+  for (const lang of PANEL_LANGUAGES) {
+    const entries = flat(tp(lang))
+    assert.deepEqual(entries.map(([k]) => k), base.map(([k]) => k), lang)
+    for (const [key, text] of entries) assert.ok(text.trim() !== '', `${lang} ${key} is empty`)
+  }
+  // A catalog copied from English would pass the checks above; most strings must differ.
+  for (const lang of PANEL_LANGUAGES.filter((l) => l !== 'en')) {
+    const same = flat(tp(lang)).filter(([k, v], i) => v === base[i][1] && !/^(group\.|permission\.)/.test(k) || false)
+    assert.ok(same.length < 25, `${lang} has ${same.length} strings identical to English`)
+  }
+})
+
+for (const lang of PANEL_LANGUAGES) {
+  const locale = { en: 'en-US', 'pt-BR': 'pt-BR', es: 'es-ES', 'zh-CN': 'zh-CN' }[lang]
+  test(`the panel renders in ${lang} when Orca's locale is ${locale}`, async () => {
+    const m = tp(lang)
+    const state = makeState({
+      bridges: [makeBridge('b1', { lastBlockedUserId: '999000' })]
+    })
+    const host = panelHost({ requests: { 'bridge.getState': () => state } })
+    const view = await mount(panel, { host, locale })
+
+    // Setup card, with its status badge and the unauthorized-user callout
+    assert.ok(view.find({ label: m.active }))
+    assert.ok(view.find({ text: m.status.connected }))
+    assert.ok(view.find({ text: m.allowUser('999000') }))
+    assert.ok(view.find({ text: m.groupsOff }))
+    assert.ok(view.find({ text: m.voiceOff }))
+    assert.ok(view.find({ testId: 'edit:b1' }))
+
+    // Tabs: the tab labels come from the catalog
+    assert.ok(view.find({ type: 'Tabs', label: m.tabsLabel }))
+    assert.ok(view.find({ type: 'Tab', label: m.setupTab }))
+    assert.ok(view.find({ type: 'Tab', label: m.chatsLabel(1) }))
+    assert.ok(view.find({ type: 'Tab', label: m.logsLabel(1) }))
+    assert.ok(view.find({ type: 'Tab', label: m.auditTab }))
+
+    // Editor
+    await openEditor(view, 'b1')
+    assert.ok(view.find({ label: m.tokenLabel }))
+    assert.ok(view.find({ label: m.telegramId(1) }))
+    assert.ok(view.find({ label: m.syncOrca }))
+    assert.ok(view.find({ text: m.save }))
+    assert.ok(view.find({ text: m.testConnection }))
+    assert.ok(view.find({ text: m.addPersonOrGroup }))
+    assert.ok(view.find({ type: 'Collapsible', label: m.roles }))
+    assert.ok(view.find({ type: 'Collapsible', label: m.advanced }))
+    // The Telegram reply language setting keeps its own option names and is stored as before
+    await view.toggle({ type: 'Collapsible', label: m.advanced })
+    assert.ok(view.find({ label: m.replyLanguage }))
+    assert.equal(view.valueOf({ label: m.replyLanguage }), 'en')
+
+    // Chats and logs empty/filled states
+    const tabs = { label: m.tabsLabel }
+    await view.select(tabs, 'logs')
+    assert.ok(view.find({ label: m.debugLogging }))
+    assert.ok(view.find({ text: m.showingEntries(1, 1) }))
+    await view.select(tabs, 'audit')
+    assert.ok(view.find({ label: m.action }))
+    assert.ok(view.find({ label: m.result }))
+
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.refusals, [])
+    await view.unmount()
+  })
+}
+
+test('a locale without a translation falls back to English', async () => {
+  const host = panelHost({ requests: { 'bridge.getState': () => makeState() } })
+  const view = await mount(panel, { host, locale: 'fr-FR' })
+  assert.ok(view.find({ label: 'Active' }))
+  assert.ok(view.find({ type: 'Tab', label: 'Chats (1)' }))
+  await view.unmount()
+})
+
+test('the panel language does not change the Telegram reply language that is saved', async () => {
+  const saved: SaveConfigInput[] = []
+  const state = makeState({ bridges: [makeBridge('b1', { config: { replyLanguage: 'es' } })] })
+  const host = panelHost({
+    requests: {
+      'bridge.getState': () => state,
+      'bridge.saveConfig': (input: SaveConfigInput) => {
+        saved.push(input)
+        return state
+      }
+    }
+  })
+  const view = await mount(panel, { host, locale: 'zh-CN' })
+  await openEditor(view, 'b1')
+  await view.press({ text: tp('zh-CN').save })
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].replyLanguage, 'es')
+  assert.ok(view.find({ text: tp('zh-CN').settingsSaved }))
+  await view.unmount()
+})
+
+test('the no-bot and unknown-focus states render in the panel language', async () => {
+  const m = tp('pt-BR')
+  const host = panelHost({ requests: { 'bridge.getState': () => makeState() } }, { kind: 'none' })
+  let view = await mount(panel, { host, locale: 'pt-BR' })
+  assert.ok(view.find({ text: m.selectBotHint }))
+  await view.unmount()
+
+  view = await mount(panel, {
+    host: panelHost(
+      { requests: { 'bridge.getState': () => makeState() } },
+      { kind: 'unknown', reason: 'x' }
+    ),
+    locale: 'es-AR'
+  })
+  assert.ok(view.find({ text: tp('es').allBridgesNote }))
+  assert.ok(view.find({ text: tp('es').bridgesConnected(1, 1) }))
   await view.unmount()
 })
