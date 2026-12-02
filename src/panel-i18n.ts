@@ -416,7 +416,7 @@ const en: PanelMessages = {
   voiceSentTo: (provider) =>
     `Voice messages and audio files are sent to ${provider} to be transcribed, then the text goes to the Orca bot. The provider charges per minute of audio.`,
   addKeyHint: 'Add an API key, or voice messages get a "not enabled" reply.',
-  syncOrca: 'Sync Orca-side messages to Telegram',
+  syncOrca: "Sync the bot's Orca-side answers to Telegram",
   syncPaused: 'Sync is paused while the bot is open to everyone. Choose Only these people and groups to use it.',
   advanced: 'Advanced',
   replyLanguage: 'Telegram reply language',
@@ -693,7 +693,7 @@ const ptBR: PanelMessages = {
   voiceSentTo: (provider) =>
     `Mensagens de voz e arquivos de áudio são enviados ao ${provider} para serem transcritos, e depois o texto vai para o bot do Orca. O provedor cobra por minuto de áudio.`,
   addKeyHint: 'Adicione uma chave de API, ou as mensagens de voz recebem a resposta "não ativado".',
-  syncOrca: 'Sincronizar mensagens do lado do Orca com o Telegram',
+  syncOrca: 'Sincronizar com o Telegram as respostas do bot no lado do Orca',
   syncPaused:
     'A sincronização fica em pausa enquanto o bot está aberto a todos. Escolha Somente estas pessoas e grupos para usá-la.',
   advanced: 'Avançado',
@@ -971,7 +971,7 @@ const es: PanelMessages = {
   voiceSentTo: (provider) =>
     `Los mensajes de voz y archivos de audio se envían a ${provider} para transcribirlos, y luego el texto va al bot de Orca. El proveedor cobra por minuto de audio.`,
   addKeyHint: 'Añade una clave de API, o los mensajes de voz recibirán la respuesta "no activado".',
-  syncOrca: 'Sincronizar los mensajes del lado de Orca con Telegram',
+  syncOrca: 'Sincronizar con Telegram las respuestas del bot en el lado de Orca',
   syncPaused:
     'La sincronización está en pausa mientras el bot esté abierto a todos. Elige Solo estas personas y grupos para usarla.',
   advanced: 'Avanzado',
@@ -1230,7 +1230,7 @@ const zhCN: PanelMessages = {
   voiceSentTo: (provider) =>
     `语音消息和音频文件会发送到 ${provider} 进行转写，然后文字交给 Orca 机器人。服务商按音频分钟数收费。`,
   addKeyHint: '请添加 API 密钥，否则语音消息会收到“未启用”的回复。',
-  syncOrca: '把 Orca 端的消息同步到 Telegram',
+  syncOrca: '把 Bot 在 Orca 端的回答同步到 Telegram',
   syncPaused: '机器人对所有人开放时，同步会暂停。选择“仅限这些人和群组”后才能使用。',
   advanced: '高级',
   replyLanguage: 'Telegram 回复语言',

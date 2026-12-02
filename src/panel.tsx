@@ -32,6 +32,7 @@ import {
   Tabs,
   Text,
   Textarea,
+  env,
   type Atom,
   type IconName,
   type PanelContext
@@ -52,6 +53,7 @@ import type {
   VoiceProvider
 } from './protocol'
 import type { ReplyLanguageSetting } from './i18n'
+import { panelLanguage, tp, type PanelMessages } from './panel-i18n'
 import {
   BUILT_IN_ROLE_IDS,
   FULL_ROLE_ID,
@@ -151,107 +153,68 @@ const hydratedFor = atom<string | null>(null)
 const formDirty = atom(false)
 
 const MAX_LABEL = 500
-const NEW_BOT_LABEL = 'New Telegram bot'
-const NOBODY_YET =
-  'Nobody can talk yet. Message the bot on Telegram: your ID shows up on the bot\'s card with an Allow button.'
-const REVIEW_ROLES = 'After the update everyone on the list kept full access. Review their roles.'
-const PROMPT_HELPER = 'A hint to the bot, not a lock: only the checkboxes above are enforced. People never see it.'
-const ALL_NEEDS_IDS =
-  'Following the conversation works only with "Only these people and groups". While anyone can talk, the bot reads only messages for it, and nothing while learning.'
 
-const LOG_FILTERS: Array<{ value: LogFilter; label: string }> = [
-  { value: 'all', label: 'All levels' },
-  { value: 'errors', label: 'Errors' },
-  { value: 'warnings', label: 'Warnings and errors' },
-  { value: 'debug', label: 'Debug only' }
-]
-const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
-  run: 'Ran automation',
-  sync: 'Changed sync',
-  new: 'Started a new chat',
-  home: 'Bound Home Chat',
-  bind: 'Bound a chat',
-  rename: 'Renamed chat',
-  retry: 'Tried again',
-  details: 'Opened details',
-  refused: 'Refused',
-  access: 'Changed who can talk',
-  roles: 'Changed roles',
-  token: 'Changed token',
-  allow: 'Allowed a person',
-  bridgeAdded: 'Added bridge',
-  bridgeRemoved: 'Removed bridge'
+// The panel speaks Orca's UI language, not the bridge's Telegram reply language.
+function m(): PanelMessages {
+  return tp(panelLanguage(env.locale))
 }
-const AUDIT_ACTION_OPTIONS: Array<{ value: AuditActionFilter; label: string }> = [
-  { value: 'all', label: 'All actions' },
-  ...(Object.keys(AUDIT_ACTION_LABEL) as AuditAction[]).map((value) => ({ value, label: AUDIT_ACTION_LABEL[value] }))
-]
-const AUDIT_RESULT_OPTIONS: Array<{ value: AuditResultFilter; label: string }> = [
-  { value: 'all', label: 'All' },
-  { value: 'done', label: 'Done' },
-  { value: 'refused', label: 'Refused' }
-]
-const REPLY_LANGUAGE_OPTIONS: Array<{ value: ReplyLanguageSetting; label: string }> = [
-  { value: 'auto', label: 'Auto (language of each message)' },
-  { value: 'en', label: 'English' },
-  { value: 'pt-BR', label: 'Português (Brasil)' },
-  { value: 'es', label: 'Español' },
-  { value: 'zh-CN', label: '中文' }
-]
-const ACCESS_OPTIONS: Array<{ value: AccessMode; label: string }> = [
-  { value: 'restricted', label: 'Only these people and groups' },
-  { value: 'open', label: 'Anyone on Telegram' }
-]
-const PERMISSION_LABEL: Record<RolePermission, string> = {
-  chat: 'Chat with the bot',
-  status: '/status',
-  bots: '/bots',
-  newPrivate: '/new in private',
-  newGroup: '/new in groups',
-  homePrivate: '/home in private',
-  homeGroup: '/home in groups',
-  bindPrivate: '/chats and /bind in private',
-  bindGroup: '/chats and /bind in groups',
-  rename: '/rename',
-  sync: '/sync',
-  automations: '/automations',
-  run: '/run',
-  errorDetails: 'See error details (private chats)'
+
+function logFilters(): Array<{ value: LogFilter; label: string }> {
+  const { logFilters: f } = m()
+  return [
+    { value: 'all', label: f.all },
+    { value: 'errors', label: f.errors },
+    { value: 'warnings', label: f.warnings },
+    { value: 'debug', label: f.debug }
+  ]
 }
-const RUN_SCOPE_OPTIONS = [
-  { value: 'all', label: 'All' },
-  { value: 'only', label: 'Only these' }
-]
+function auditActionOptions(): Array<{ value: AuditActionFilter; label: string }> {
+  const { auditAction, allActions } = m()
+  return [
+    { value: 'all', label: allActions },
+    ...(Object.keys(auditAction) as AuditAction[]).map((value) => ({ value, label: auditAction[value] }))
+  ]
+}
+function auditResultOptions(): Array<{ value: AuditResultFilter; label: string }> {
+  const { auditResult } = m()
+  return [
+    { value: 'all', label: auditResult.all },
+    { value: 'done', label: auditResult.done },
+    { value: 'refused', label: auditResult.refused }
+  ]
+}
+// Language names stay in their own language, so each can be found whatever the panel speaks.
+function replyLanguageOptions(): Array<{ value: ReplyLanguageSetting; label: string }> {
+  return [
+    { value: 'auto', label: m().replyLanguageAuto },
+    { value: 'en', label: 'English' },
+    { value: 'pt-BR', label: 'Português (Brasil)' },
+    { value: 'es', label: 'Español' },
+    { value: 'zh-CN', label: '中文' }
+  ]
+}
+function accessOptions(): Array<{ value: AccessMode; label: string }> {
+  const { access } = m()
+  return [
+    { value: 'restricted', label: access.restricted },
+    { value: 'open', label: access.open }
+  ]
+}
+function runScopeOptions() {
+  const { runScope } = m()
+  return [
+    { value: 'all', label: runScope.all },
+    { value: 'only', label: runScope.only }
+  ]
+}
 // One choice says both what the bot reads in a group and when it answers; it maps to allowGroups,
 // groupMode and groupReply.
 type GroupBehavior = 'off' | 'addressed' | 'all-mentioned' | 'all-helpful' | 'all-learn'
-const GROUP_OPTIONS: Array<{ value: GroupBehavior; label: string; description: string }> = [
-  { value: 'off', label: 'Off', description: 'The bot ignores groups and leaves any group it is added to.' },
-  {
-    value: 'addressed',
-    label: 'Answers when called',
-    description:
-      'Reads only messages for it (an @mention, a reply to the bot or a command) and answers each one. Other messages never reach the Orca bot.'
-  },
-  {
-    value: 'all-mentioned',
-    label: 'Follows the conversation, answers when called',
-    description:
-      'Reads every message as context, and answers only an @mention, a reply to the bot or a command.'
-  },
-  {
-    value: 'all-helpful',
-    label: 'Follows the conversation, joins in when useful',
-    description:
-      'Reads every message. Answers when called, and on its own when it can clearly help; otherwise stays silent.'
-  },
-  {
-    value: 'all-learn',
-    label: 'Learns from the conversation, never answers',
-    description:
-      "Reads every message to learn from it, as the Orca bot's SOUL.md says. Never answers in the group, not even when called; commands and buttons there do nothing."
-  }
-]
+const GROUP_BEHAVIORS: GroupBehavior[] = ['off', 'addressed', 'all-mentioned', 'all-helpful', 'all-learn']
+function groupOptions(): Array<{ value: GroupBehavior; label: string; description: string }> {
+  const { group } = m()
+  return GROUP_BEHAVIORS.map((value) => ({ value, label: group[value].label, description: group[value].description }))
+}
 
 function groupBehavior(allowGroups: boolean, groupMode: GroupMode, groupReply: GroupReply): GroupBehavior {
   if (!allowGroups) return 'off'
@@ -269,11 +232,6 @@ const VOICE_DEFAULT_MODEL: Record<VoiceProvider, string> = {
   openrouter: 'openai/whisper-large-v3',
   openai: 'gpt-transcribe'
 }
-const VOICE_KEY_PLACEHOLDER: Record<VoiceProvider, string> = {
-  openrouter: 'OpenRouter key sk-or-…',
-  openai: 'OpenAI key sk-…'
-}
-const EXPORT_UNAVAILABLE = 'Export needs the Orca desktop app'
 
 function clip(text: string): string {
   return text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL)}…` : text
@@ -344,7 +302,7 @@ function rowsFallBackToMember(roles: BridgeRole[]): void {
   )
   set(
     rolesNote,
-    `${moved === 1 ? '1 person or group' : `${moved} people or groups`} had a role that is gone and now have Member.`
+    m().movedToMember(moved)
   )
 }
 
@@ -352,7 +310,7 @@ function addRole(): void {
   const id = `r-${Math.random().toString(36).slice(2, 8)}`
   edit(rolesDraft, [
     ...read(rolesDraft),
-    { id, name: 'New role', permissions: ['chat', 'status', 'newPrivate'], prompt: '', runAutomationIds: null }
+    { id, name: m().newRole, permissions: ['chat', 'status', 'newPrivate'], prompt: '', runAutomationIds: null }
   ])
 }
 
@@ -439,21 +397,21 @@ function statusMeta(status: BridgeConnectionStatus): {
 } {
   switch (status) {
     case 'connected':
-      return { label: 'Connected', tone: 'success' }
+      return { label: m().status.connected, tone: 'success' }
     case 'connecting':
-      return { label: 'Connecting', tone: 'accent' }
+      return { label: m().status.connecting, tone: 'accent' }
     case 'needs_token':
-      return { label: 'Needs token', tone: 'warning' }
+      return { label: m().status.needsToken, tone: 'warning' }
     case 'error':
-      return { label: 'Error', tone: 'danger' }
+      return { label: m().status.error, tone: 'danger' }
     case 'stopped':
-      return { label: 'Paused', tone: 'neutral' }
+      return { label: m().status.paused, tone: 'neutral' }
   }
 }
 
 // The bot's @username is the one name people see. It is unknown until the token is checked, so
 // lists where old bridges must stay apart pass the stored name as the fallback.
-function bridgeLabel(bridge: BridgeView, fallback = NEW_BOT_LABEL): string {
+function bridgeLabel(bridge: BridgeView, fallback = m().newTelegramBot): string {
   return bridge.botUsername ? `@${bridge.botUsername}` : fallback
 }
 
@@ -517,7 +475,7 @@ async function removeBridge(bridge: BridgeView): Promise<void> {
     const next = await plugin.request('bridge.remove', { bridgeId: bridge.id })
     set(bridgeState, next)
     if (read(editingBridgeId) === bridge.id) closeEditor()
-    set(feedback, { tone: 'success', text: `Removed ${bridgeLabel(bridge, bridge.name)}.` })
+    set(feedback, { tone: 'success', text: m().removed(bridgeLabel(bridge, bridge.name)) })
   } catch (err) {
     set(feedback, { tone: 'danger', text: errorText(err) })
   } finally {
@@ -535,7 +493,7 @@ async function saveConfig(bridge: BridgeView, orcaBot: string): Promise<void> {
     .filter((row) => row.id !== '')
   const notAnId = rows.find((row) => !isTelegramId(row.id))
   if (notAnId) {
-    set(allowedIdsError, clip(`"${notAnId.id}" is not a Telegram ID. IDs are numbers, like 123456789 or -1001234567890.`))
+    set(allowedIdsError, clip(m().notAnId(notAnId.id)))
     return
   }
   const roles = read(rolesDraft)
@@ -578,7 +536,7 @@ async function saveConfig(bridge: BridgeView, orcaBot: string): Promise<void> {
     set(bridgeState, next)
     // Back to the card, whose summary shows what was saved; the note sits at the top, now in view.
     closeEditor()
-    set(feedback, { tone: 'success', text: 'Settings saved.' })
+    set(feedback, { tone: 'success', text: m().settingsSaved })
   } catch (err) {
     set(saveError, errorText(err))
   } finally {
@@ -595,10 +553,10 @@ async function testConnection(bridgeId: string): Promise<void> {
     if (res.ok) {
       set(feedback, {
         tone: 'success',
-        text: `Connected to @${res.username || res.botId}`
+        text: m().connectedTo(`@${res.username || res.botId}`)
       })
     } else {
-      set(feedback, { tone: 'danger', text: res.error || 'Connection failed' })
+      set(feedback, { tone: 'danger', text: res.error || m().connectionFailed })
     }
   } catch (err) {
     set(feedback, {
@@ -643,7 +601,7 @@ async function allowBlockedUser(bridgeId: string, userId: string): Promise<void>
         set(allowedIdsError, null)
       } else hydrateForm(next, true)
     }
-    set(feedback, { tone: 'success', text: `Allowed Telegram ID ${userId}` })
+    set(feedback, { tone: 'success', text: m().allowedId(userId) })
   } catch (err) {
     set(feedback, { tone: 'danger', text: errorText(err) })
   } finally {
@@ -669,8 +627,8 @@ async function sendLearnedNow(bridgeId: string): Promise<void> {
     set(
       feedback,
       res.started
-        ? { tone: 'success', text: 'Sending what it learned to the Orca bot. The Logs tab shows when it is done.' }
-        : { tone: 'accent', text: 'Nothing to send: no group message saved since the last batch.' }
+        ? { tone: 'success', text: m().learnedSending }
+        : { tone: 'accent', text: m().learnedNothing }
     )
   } catch (err) {
     set(feedback, { tone: 'danger', text: errorText(err) })
@@ -701,13 +659,13 @@ async function setDebugLogging(enabled: boolean): Promise<void> {
 // between the worker's answer and the save dialog.
 async function exportLogs(): Promise<void> {
   if (!host.has('files.saveAs')) {
-    set(feedback, { tone: 'danger', text: EXPORT_UNAVAILABLE })
+    set(feedback, { tone: 'danger', text: m().exportUnavailable })
     return
   }
   try {
     const { fileName, text } = await plugin.request('bridge.exportLogs')
     const res = await files.saveAs({ suggestedName: fileName, mimeType: 'text/plain', data: text })
-    if (res.status === 'saved') set(feedback, { tone: 'success', text: 'Logs exported.' })
+    if (res.status === 'saved') set(feedback, { tone: 'success', text: m().logsExported })
   } catch (err) {
     set(feedback, { tone: 'danger', text: errorText(err) })
   }
@@ -759,7 +717,7 @@ async function exportAudit(): Promise<void> {
   try {
     const { fileName, text } = await plugin.request('bridge.exportAudit', query)
     const res = await files.saveAs({ suggestedName: fileName, mimeType: 'text/csv', data: text })
-    if (res.status === 'saved') set(feedback, { tone: 'success', text: 'Audit exported.' })
+    if (res.status === 'saved') set(feedback, { tone: 'success', text: m().auditExported })
   } catch (err) {
     set(feedback, { tone: 'danger', text: errorText(err) })
   }
@@ -803,7 +761,7 @@ function levelIcon(level: BridgeLogEntry['level']): IconName {
 function logMeta(entry: BridgeLogEntry, bridgeNames: Map<string, string> | null): string {
   const base = `${entry.level.toUpperCase()} · ${entry.scope ?? 'bridge'}`
   if (!entry.bridgeId || !bridgeNames) return base
-  return `${base} · ${clip(bridgeNames.get(entry.bridgeId) ?? 'removed bridge')}`
+  return `${base} · ${clip(bridgeNames.get(entry.bridgeId) ?? m().removedBridge)}`
 }
 
 function formatTime(at: number): string {
@@ -844,17 +802,12 @@ export function setup(ctx: PanelContext): void {
 function groupsSummary(bridge: BridgeView, openToEveryone: boolean): string {
   const { allowGroups, groupMode, groupReply } = bridge.config
   const behavior = groupBehavior(allowGroups, groupMode, groupReply)
-  if (behavior === 'off') return 'Groups: off'
-  if (behavior === 'addressed') return 'Groups: answers when called'
-  if (openToEveryone) {
-    return behavior === 'all-learn'
-      ? 'Groups: reads nothing (learning needs an ID list)'
-      : 'Groups: answers when called (following the conversation needs an ID list)'
-  }
-  if (behavior === 'all-learn') return 'Groups: learns from the conversation, never answers'
-  return behavior === 'all-helpful'
-    ? 'Groups: follows the conversation, joins in when useful'
-    : 'Groups: follows the conversation, answers when called'
+  const msg = m()
+  if (behavior === 'off') return msg.groupsOff
+  if (behavior === 'addressed') return msg.groupsAddressed
+  if (openToEveryone) return behavior === 'all-learn' ? msg.groupsOpenLearn : msg.groupsOpenFollow
+  if (behavior === 'all-learn') return msg.groupsLearn
+  return behavior === 'all-helpful' ? msg.groupsHelpful : msg.groupsMentioned
 }
 
 // "Full access 1, Member 2": how many of these IDs have each role, in the roles' order.
@@ -877,26 +830,27 @@ function peopleSummary(bridge: BridgeView, openToEveryone: boolean): string {
     const ids = telegramIds(config.allowedUserIds)
     const people = ids.filter((id) => !id.startsWith('-'))
     const groups = ids.filter((id) => id.startsWith('-'))
-    const line = people.length > 0 ? `People: ${people.length} (${roleCounts(config, people)})` : 'People: none yet'
-    return groups.length > 0 ? `${line}, groups: ${groups.length} (${roleCounts(config, groups)})` : line
+    const line = people.length > 0 ? m().peopleLine(people.length, roleCounts(config, people)) : m().peopleNone
+    return groups.length > 0 ? m().withGroups(line, groups.length, roleCounts(config, groups)) : line
   }
   const ids = Object.keys(config.roleAssignments)
   return ids.length > 0
-    ? `Anyone on Telegram (Stranger); with a role: ${ids.length} (${roleCounts(config, ids)})`
-    : 'Anyone on Telegram (Stranger)'
+    ? m().anyoneWithRole(ids.length, roleCounts(config, ids))
+    : m().anyoneOnTelegram
 }
 
 // Shown on the card and in the editor until the roles are saved once after the update.
 function reviewRolesCallout() {
   return (
-    <Callout tone="warning" title="Review roles" icon="warning">
-      <Text size="xs">{REVIEW_ROLES}</Text>
+    <Callout tone="warning" title={m().reviewRolesTitle} icon="warning">
+      <Text size="xs">{m().reviewRoles}</Text>
     </Callout>
   )
 }
 
 // `botName` is the bridge's Orca bot; '' means the first Orca bot found.
 function bridgeCard(bridge: BridgeView, botName: string, isBusy: boolean) {
+  const msg = m()
   const badge = statusMeta(bridge.status)
   const openToEveryone = !bridge.config.restricted
   const blockedUserId = bridge.lastBlockedUserId
@@ -905,13 +859,13 @@ function bridgeCard(bridge: BridgeView, botName: string, isBusy: boolean) {
     <Card
       key={`bridge:${bridge.id}`}
       title={clip(bridgeLabel(bridge))}
-      description={clip(`→ ${botName || 'first Orca bot'}`)}
+      description={clip(`→ ${botName || msg.firstOrcaBot}`)}
     >
       <Stack gap="xs">
         <Row justify="between" align="center">
           <Switch
             key={`active:${bridge.id}`}
-            label="Active"
+            label={msg.active}
             checked={bridge.config.enabled}
             disabled={isBusy || !bridge.config.hasToken}
             onChange={(v) => void setEnabled(bridge.id, v)}
@@ -920,7 +874,7 @@ function bridgeCard(bridge: BridgeView, botName: string, isBusy: boolean) {
         </Row>
         {!bridge.config.hasToken && (
           <Text muted size="xs">
-            Save a bot token first.
+            {msg.saveTokenFirst}
           </Text>
         )}
         <Text muted size="xs">
@@ -931,19 +885,21 @@ function bridgeCard(bridge: BridgeView, botName: string, isBusy: boolean) {
         </Text>
         <Text muted size="xs">
           {!bridge.config.voiceEnabled
-            ? 'Voice: off'
-            : `Voice: ${VOICE_PROVIDER_LABEL[bridge.config.voiceProvider]}${bridge.config.hasVoiceKey ? '' : ' – no API key'}`}
+            ? msg.voiceOff
+            : msg.voiceOn(VOICE_PROVIDER_LABEL[bridge.config.voiceProvider], bridge.config.hasVoiceKey)}
         </Text>
         {bridge.lastError && (
-          <Callout tone="danger" title="Connection error" icon="error">
+          <Callout tone="danger" title={msg.connectionError} icon="error">
             <Text size="xs">{clip(bridge.lastError)}</Text>
           </Callout>
         )}
         {blockedUserId && (
-          <Callout tone="warning" title="Unauthorized Telegram user" icon="warning">
+          <Callout tone="warning" title={msg.unauthorizedUser} icon="warning">
             <Stack gap="xs">
               <Text size="xs">
-                User <Code>{blockedUserId}</Code> messaged this bot but is not in the allowlist.
+                {msg.userMessaged.before}
+                <Code>{blockedUserId}</Code>
+                {msg.userMessaged.after}
               </Text>
               <Button
                 key={`allow:${bridge.id}`}
@@ -952,18 +908,18 @@ function bridgeCard(bridge: BridgeView, botName: string, isBusy: boolean) {
                 disabled={isBusy}
                 onPress={() => void allowBlockedUser(bridge.id, blockedUserId)}
               >
-                Allow {blockedUserId}
+                {msg.allowUser(blockedUserId)}
               </Button>
             </Stack>
           </Callout>
         )}
         {unlistedGroup && (
-          <Callout tone="warning" title="Group not in the allowlist" icon="warning">
+          <Callout tone="warning" title={msg.groupNotListed} icon="warning">
             <Stack gap="xs">
               <Text size="xs">
-                The bot is in group <Code>{unlistedGroup.id}</Code>
-                {clip(unlistedGroup.title ? ` (${unlistedGroup.title})` : '')}, which is not in the allowlist. Allowing it
-                lets every member use the bot as Member.
+                {msg.unlistedGroup.before}
+                <Code>{unlistedGroup.id}</Code>
+                {msg.unlistedGroup.after(clip(unlistedGroup.title ? ` (${unlistedGroup.title})` : ''))}
               </Text>
               <Button
                 key={`allow-group:${bridge.id}`}
@@ -972,16 +928,19 @@ function bridgeCard(bridge: BridgeView, botName: string, isBusy: boolean) {
                 disabled={isBusy}
                 onPress={() => void allowBlockedUser(bridge.id, unlistedGroup.id)}
               >
-                Allow group {unlistedGroup.id}
+                {msg.allowGroup(unlistedGroup.id)}
               </Button>
             </Stack>
           </Callout>
         )}
         {openToEveryone && (
-          <Callout tone="warning" title="Open to everyone" icon="warning">
+          <Callout tone="warning" title={msg.openToEveryone} icon="warning">
             <Text size="xs">
               {clip(
-                `Anyone who finds ${bridge.botUsername ? `@${bridge.botUsername}` : 'this bot'} on Telegram can chat with ${botName || 'your first Orca bot'}, as a Stranger unless listed with a role. Strangers cannot run automations, change sync or reach your Orca chats, but the bot answers them with your rights. To limit it, press Edit and choose Only these people and groups.`
+                msg.openText(
+                  bridge.botUsername ? `@${bridge.botUsername}` : msg.thisBot,
+                  botName || msg.yourFirstOrcaBot
+                )
               )}
             </Text>
           </Callout>
@@ -999,7 +958,7 @@ function bridgeCard(bridge: BridgeView, botName: string, isBusy: boolean) {
               if (state) openEditor(state, bridge.id)
             }}
           >
-            Edit
+            {msg.edit}
           </Button>
         </Row>
       </Stack>
@@ -1021,10 +980,11 @@ function assignmentRows(accessMode: AccessMode, idsError: string | null, knownNa
   const rows = read(assignmentRowsDraft)
   const roleOptions = read(rolesDraft).map((r) => ({ value: r.id, label: clip(r.name.trim() || r.id) }))
   const note = read(rolesNote)
+  const msg = m()
   return (
     <Stack gap="xs">
       <Text size="sm" weight="medium">
-        {accessMode === 'open' ? 'People with roles (everyone else is a Stranger)' : 'People and groups'}
+        {accessMode === 'open' ? msg.peopleWithRoles : msg.peopleAndGroups}
       </Text>
       {rows.map((row, i) => {
         const id = row.id.trim()
@@ -1042,7 +1002,7 @@ function assignmentRows(accessMode: AccessMode, idsError: string | null, knownNa
                 // username.
                 <Input
                   key={`id:${row.key}`}
-                  label={`Telegram ID ${i + 1}`}
+                  label={msg.telegramId(i + 1)}
                   labelHidden
                   value={name ? `${row.id} ${name}` : row.id}
                   invalid={invalid}
@@ -1050,10 +1010,10 @@ function assignmentRows(accessMode: AccessMode, idsError: string | null, knownNa
               ) : (
                 <Input
                   key={`id:${row.key}`}
-                  label={`Telegram ID ${i + 1}`}
+                  label={msg.telegramId(i + 1)}
                   labelHidden
                   value={row.id}
-                  placeholder="e.g. 123456789 or -1001234567890"
+                  placeholder={msg.idPlaceholder}
                   invalid={invalid}
                   onChange={(v) => {
                     updateRow(row.key, { id: v })
@@ -1065,7 +1025,7 @@ function assignmentRows(accessMode: AccessMode, idsError: string | null, knownNa
             <Box key={`rolebox:${row.key}`} width={ROLE_FIELD_WIDTH}>
               <Select
                 key={`role:${row.key}`}
-                label={`Role for Telegram ID ${i + 1}`}
+                label={msg.roleForId(i + 1)}
                 labelHidden
                 value={row.roleId}
                 options={roleOptions}
@@ -1075,7 +1035,7 @@ function assignmentRows(accessMode: AccessMode, idsError: string | null, knownNa
             <IconButton
               key={`remove:${row.key}`}
               icon="close"
-              label={`Remove Telegram ID ${i + 1}`}
+              label={msg.removeId(i + 1)}
               size="sm"
               variant="ghost"
               onPress={() => {
@@ -1101,7 +1061,7 @@ function assignmentRows(accessMode: AccessMode, idsError: string | null, knownNa
       )}
       <Row>
         <Button size="sm" variant="outline" icon="add" onPress={addRow}>
-          Add person or group
+          {msg.addPersonOrGroup}
         </Button>
       </Row>
     </Stack>
@@ -1110,22 +1070,24 @@ function assignmentRows(accessMode: AccessMode, idsError: string | null, knownNa
 
 // "can: chat, /status, /new in private", for a role's closed title.
 function roleSummary(role: BridgeRole): string {
-  if (role.permissions.length === ROLE_PERMISSIONS.length) return 'can: everything'
-  if (role.permissions.length === 0) return 'can: only /help'
-  return `can: ${role.permissions.map((p) => (p === 'chat' ? 'chat' : PERMISSION_LABEL[p])).join(', ')}`
+  const msg = m()
+  if (role.permissions.length === ROLE_PERMISSIONS.length) return msg.canEverything
+  if (role.permissions.length === 0) return msg.canOnlyHelp
+  return msg.canList(role.permissions.map((p) => (p === 'chat' ? msg.canChat : msg.permission[p])).join(', '))
 }
 
 // With /run allowed: every automation, or only the ticked ones from Orca's list.
 function runPicker(role: BridgeRole) {
   const load = read(automations)
   const chosen = role.runAutomationIds
+  const msg = m()
   return (
     <Stack gap="xs">
       <RadioGroup
         key={`run-scope:${role.id}`}
-        label="Automations it may run"
+        label={msg.automationsMayRun}
         value={chosen === null ? 'all' : 'only'}
-        options={RUN_SCOPE_OPTIONS}
+        options={runScopeOptions()}
         orientation="horizontal"
         onChange={(v) =>
           updateRole(role.id, (r) => ({ ...r, runAutomationIds: v === 'only' ? (r.runAutomationIds ?? []) : null }))
@@ -1133,7 +1095,7 @@ function runPicker(role: BridgeRole) {
       />
       {chosen !== null && load.status === 'ready' && load.items.length === 0 && (
         <Text muted size="xs">
-          Orca has no automations yet.
+          {msg.noAutomations}
         </Text>
       )}
       {chosen !== null &&
@@ -1153,12 +1115,12 @@ function runPicker(role: BridgeRole) {
         ))}
       {chosen !== null && (load.status === 'idle' || load.status === 'loading') && (
         <Text muted size="xs">
-          Loading automations…
+          {msg.loadingAutomations}
         </Text>
       )}
       {chosen !== null && load.status === 'failed' && (
         <Text muted size="xs">
-          {clip(`Could not load Orca's automations: ${load.reason}. Close and open Roles to try again.`)}
+          {clip(msg.automationsFailed(load.reason))}
         </Text>
       )}
     </Stack>
@@ -1167,6 +1129,7 @@ function runPicker(role: BridgeRole) {
 
 function roleEditor(bridge: BridgeView, role: BridgeRole) {
   const builtIn = BUILT_IN_ROLE_IDS.includes(role.id)
+  const msg = m()
   return (
     <Collapsible
       key={`role:${bridge.id}:${role.id}`}
@@ -1180,20 +1143,19 @@ function roleEditor(bridge: BridgeView, role: BridgeRole) {
       <Stack gap="sm">
         <Input
           key={`role-name:${role.id}`}
-          label="Role name"
+          label={msg.roleName}
           value={role.name}
           disabled={builtIn}
           onChange={(v) => updateRole(role.id, (r) => ({ ...r, name: v }))}
         />
         {role.id === FULL_ROLE_ID && (
           <Text muted size="xs">
-            Full access can always do everything.
+            {msg.fullAccessNote}
           </Text>
         )}
         {role.id === STRANGER_ROLE_ID && (
           <Text muted size="xs">
-            A Stranger can be anyone on Telegram, so it can never reach your Orca chats, automations or
-            bridge settings.
+            {msg.strangerNote}
           </Text>
         )}
         {/* A list item's own key only orders the list; a keyed Box around each checkbox lets the
@@ -1202,7 +1164,7 @@ function roleEditor(bridge: BridgeView, role: BridgeRole) {
           <Box key={p}>
             <Checkbox
               key={`perm:${role.id}:${p}`}
-              label={PERMISSION_LABEL[p]}
+              label={msg.permission[p]}
               checked={role.permissions.includes(p)}
               disabled={role.id === FULL_ROLE_ID || (role.id === STRANGER_ROLE_ID && STRANGER_FORBIDDEN.includes(p))}
               onChange={(v) =>
@@ -1217,13 +1179,13 @@ function roleEditor(bridge: BridgeView, role: BridgeRole) {
         {role.permissions.includes('run') && runPicker(role)}
         <Textarea
           key={`prompt:${role.id}`}
-          label="Extra prompt for the Orca bot"
+          label={msg.extraPrompt}
           value={role.prompt}
           rows={3}
           onChange={(v) => updateRole(role.id, (r) => ({ ...r, prompt: v }))}
         />
         <Text muted size="xs">
-          {PROMPT_HELPER}
+          {msg.promptHelper}
         </Text>
         {!builtIn && (
           <Row>
@@ -1235,7 +1197,7 @@ function roleEditor(bridge: BridgeView, role: BridgeRole) {
               icon="delete"
               onPress={() => deleteRole(role.id)}
             >
-              Delete role
+              {msg.deleteRole}
             </Button>
           </Row>
         )}
@@ -1249,11 +1211,12 @@ function rolesEditor(bridge: BridgeView) {
   const state = read(bridgeState)
   const others = state ? state.bridges.filter((b) => b.id !== bridge.id) : []
   const copyFrom = read(copyRolesFrom)
+  const msg = m()
   return (
     <Collapsible
       key={`roles:${bridge.id}`}
-      title="Roles"
-      description="What each role may do, and an extra prompt for it"
+      title={msg.roles}
+      description={msg.rolesDescription}
       onChange={(open) => {
         if (open) void loadAutomations()
       }}
@@ -1262,16 +1225,16 @@ function rolesEditor(bridge: BridgeView) {
         {read(rolesDraft).map((role) => roleEditor(bridge, role))}
         <Row>
           <Button size="sm" variant="outline" icon="add" onPress={addRole}>
-            Add role
+            {msg.addRole}
           </Button>
         </Row>
         {others.length > 0 && (
           <Stack gap="xs">
             <Row gap="xs" align="end">
               <Select
-                label="Copy roles from"
+                label={msg.copyRolesFrom}
                 value={copyFrom}
-                placeholder="Choose a bridge"
+                placeholder={msg.chooseBridge}
                 options={others.map((b) => ({ value: b.id, label: clip(bridgeLabel(b, b.name)) }))}
                 onChange={(v) => set(copyRolesFrom, v)}
               />
@@ -1283,11 +1246,11 @@ function rolesEditor(bridge: BridgeView) {
                   if (state) copyRoles(state)
                 }}
               >
-                Copy
+                {msg.copy}
               </Button>
             </Row>
             <Text muted size="xs">
-              Copy replaces the roles above, not the people. Save keeps it.
+              {msg.copyNote}
             </Text>
           </Stack>
         )}
@@ -1304,40 +1267,41 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
   const followsAll = groupChoice.startsWith('all-')
   const voiceOn = read(voiceEnabledDraft)
   const voiceProvider = read(voiceProviderDraft)
+  const msg = m()
 
   return (
     <Card
       key={`editor:${bridge.id}`}
-      title={clip(`Edit ${bridgeLabel(bridge)}`)}
+      title={clip(msg.editTitle(bridgeLabel(bridge)))}
       description={
         bridge.config.hasToken
-          ? 'The bot token is stored encrypted in the OS keyring. Leave the field empty to keep it.'
-          : 'Paste the token from @BotFather to connect the bot.'
+          ? msg.tokenStored
+          : msg.tokenPaste
       }
     >
       <Stack gap="lg">
         <Stack gap="sm">
-          <Heading level={3}>Connection</Heading>
+          <Heading level={3}>{msg.connection}</Heading>
           <Input
-            label="Telegram bot token"
+            label={msg.tokenLabel}
             type="password"
             value={read(tokenDraft)}
-            placeholder={bridge.config.hasToken ? '•••••••••••••••• (saved)' : '123456:ABC...'}
+            placeholder={bridge.config.hasToken ? msg.tokenSavedPlaceholder : '123456:ABC...'}
             onChange={(v) => edit(tokenDraft, v)}
           />
           <Text muted size="xs">
-            {clip(`Orca bot: ${botName || 'the first Orca bot found'}. This Telegram bot talks only to it.`)}
+            {clip(msg.orcaBotLine(botName || msg.theFirstOrcaBotFound))}
           </Text>
         </Stack>
 
         <Stack gap="sm">
-          <Heading level={3}>Who can talk</Heading>
+          <Heading level={3}>{msg.whoCanTalk}</Heading>
           {!bridge.config.rolesReviewed && reviewRolesCallout()}
           <RadioGroup
-            label="Who can talk"
+            label={msg.whoCanTalk}
             labelHidden
             value={accessMode}
-            options={ACCESS_OPTIONS}
+            options={accessOptions()}
             onChange={(v) => {
               edit(accessModeDraft, v as AccessMode)
               set(allowedIdsError, null)
@@ -1346,17 +1310,15 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
             }}
           />
           {accessMode === 'open' && (
-            <Callout tone="warning" icon="warning" title="Anyone can use this bot">
+            <Callout tone="warning" icon="warning" title={msg.anyoneCanUse}>
               <Text size="xs">
-                {clip(
-                  `Anyone who finds this bot can chat with ${botName || 'your first Orca bot'}. Unlisted people get the Stranger role: no automations, sync or Orca chats, but the bot still answers them with your rights.`
-                )}
+                {clip(msg.anyoneCanUseText(botName || msg.yourFirstOrcaBot))}
               </Text>
             </Callout>
           )}
           {accessMode === 'restricted' && read(assignmentRowsDraft).every((row) => row.id.trim() === '') && (
             <Text muted size="xs">
-              {NOBODY_YET}
+              {msg.nobodyYet}
             </Text>
           )}
           {assignmentRows(accessMode, idsError, bridge.knownNames)}
@@ -1364,12 +1326,12 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
         </Stack>
 
         <Stack gap="sm">
-          <Heading level={3}>Groups</Heading>
+          <Heading level={3}>{msg.groups}</Heading>
           <RadioGroup
-            label="In groups"
+            label={msg.inGroups}
             labelHidden
             value={groupChoice}
-            options={GROUP_OPTIONS}
+            options={groupOptions()}
             onChange={(v) => {
               const choice = v as GroupBehavior
               edit(allowGroupsDraft, choice !== 'off')
@@ -1382,30 +1344,28 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
           />
           {followsAll && groupChoice !== 'all-learn' && (
             <Text muted size="xs">
-              Following the conversation sends every group message to the Orca bot: one bot turn
-              per message.
+              {msg.followsNote}
             </Text>
           )}
           {groupChoice === 'all-learn' && (
             <Stack gap="xs">
               <Input
-                label="Send what it learned every (hours)"
+                label={msg.learnHours}
                 value={read(learnBatchHoursDraft)}
                 placeholder="6"
                 onChange={(v) => edit(learnBatchHoursDraft, v)}
               />
               <Text muted size="xs">
-                The bridge saves each group's messages to a file and sends them to the Orca bot in one
-                turn every this many hours (1 to 168), in a new Orca chat each time.
+                {msg.learnNote}
               </Text>
               {/* Only for the saved setup: the worker sends what learning mode saved, not this draft. */}
               {bridge.config.allowGroups && bridge.config.groupMode === 'all' && bridge.config.groupReply === 'learn' && (
                 <Row gap="xs" align="center" wrap>
                   <Button size="sm" variant="outline" disabled={isBusy} onPress={() => void sendLearnedNow(bridge.id)}>
-                    Send now
+                    {msg.sendNow}
                   </Button>
                   <Text muted size="xs">
-                    Sends what it learned so far and restarts the count.
+                    {msg.sendNowNote}
                   </Text>
                 </Row>
               )}
@@ -1413,112 +1373,107 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
           )}
           {followsAll && accessMode === 'open' && (
             <Text muted size="xs">
-              {ALL_NEEDS_IDS}
+              {msg.allNeedsIds}
             </Text>
           )}
           {groupChoice !== 'off' && bridge.telegramCaps?.canJoinGroups === false && (
-            <Callout tone="warning" icon="warning" title="This bot cannot join groups">
-              <Text size="xs">In @BotFather, send /setjoingroups, pick this bot and choose Enable.</Text>
+            <Callout tone="warning" icon="warning" title={msg.cannotJoin}>
+              <Text size="xs">{msg.cannotJoinText}</Text>
             </Callout>
           )}
           {groupChoice !== 'off' && bridge.telegramCaps?.canReadAllGroupMessages === false && (
-            <Callout tone="warning" icon="warning" title="Privacy mode is on">
+            <Callout tone="warning" icon="warning" title={msg.privacyOn}>
               <Stack gap="xs">
                 <Text size="xs">
-                  {`In groups the bot gets only messages meant for it, such as commands and replies to its messages. ${
-                    groupChoice === 'all-learn'
-                      ? 'Learning mode runs no command and never posts, so ordinary group messages never reach it. To learn from every message:'
-                      : 'To follow the conversation:'
-                  }`}
+                  {msg.privacyText(groupChoice === 'all-learn')}
                 </Text>
-                <Text size="xs">1. In @BotFather, send /setprivacy and pick this bot.</Text>
-                <Text size="xs">2. Choose Disable.</Text>
-                <Text size="xs">3. Add the bot to the group again.</Text>
-                <Text size="xs">Or make the bot an admin of the group: an admin gets every message.</Text>
+                <Text size="xs">{msg.privacyStep1}</Text>
+                <Text size="xs">{msg.privacyStep2}</Text>
+                <Text size="xs">{msg.privacyStep3}</Text>
+                <Text size="xs">{msg.privacyAdmin}</Text>
               </Stack>
             </Callout>
           )}
           <Switch
-            label="Post a line in the group when someone changes its shared chat, sync or runs an automation"
+            label={msg.auditNoticeLabel}
             checked={read(groupAuditNoticeDraft)}
             onChange={(v) => edit(groupAuditNoticeDraft, v)}
           />
         </Stack>
 
         <Stack gap="sm">
-          <Heading level={3}>Features</Heading>
+          <Heading level={3}>{msg.features}</Heading>
           <Switch
-            label="Voice messages"
+            label={msg.voiceMessages}
             checked={voiceOn}
             onChange={(v) => edit(voiceEnabledDraft, v)}
           />
           {voiceOn && (
             <Stack gap="sm">
               <Select
-                label="Transcription provider"
+                label={msg.transcriptionProvider}
                 value={voiceProvider}
                 options={VOICE_PROVIDER_OPTIONS}
                 onChange={(v) => edit(voiceProviderDraft, v as VoiceProvider)}
               />
               <Input
-                label="Transcription API key"
+                label={msg.transcriptionKey}
                 type="password"
                 value={read(voiceKeyDraft)}
                 placeholder={
-                  bridge.config.hasVoiceKey ? '•••• (saved)' : VOICE_KEY_PLACEHOLDER[voiceProvider]
+                  bridge.config.hasVoiceKey ? msg.keySavedPlaceholder : msg.voiceKeyPlaceholder[voiceProvider]
                 }
                 onChange={(v) => edit(voiceKeyDraft, v)}
               />
               <Text muted size="xs">
-                {`Voice messages and audio files are sent to ${VOICE_PROVIDER_LABEL[voiceProvider]} to be transcribed, then the text goes to the Orca bot. The provider charges per minute of audio.`}
+                {msg.voiceSentTo(VOICE_PROVIDER_LABEL[voiceProvider])}
               </Text>
               {!bridge.config.hasVoiceKey && !read(voiceKeyDraft).trim() && (
                 <Text muted size="xs">
-                  {'Add an API key, or voice messages get a "not enabled" reply.'}
+                  {msg.addKeyHint}
                 </Text>
               )}
             </Stack>
           )}
           <Switch
-            label="Sync the bot's Orca-side answers to Telegram"
+            label={msg.syncOrca}
             checked={read(syncOrcaOutboundDraft)}
             onChange={(v) => edit(syncOrcaOutboundDraft, v)}
           />
           {accessMode === 'open' && read(syncOrcaOutboundDraft) && (
             <Text muted size="xs">
-              Sync is paused while the bot is open to everyone. Choose Only these people and groups
-              to use it.
+              {msg.syncPaused}
             </Text>
           )}
         </Stack>
 
-        <Collapsible key={`advanced:${bridge.id}`} title="Advanced">
+        <Collapsible key={`advanced:${bridge.id}`} title={msg.advanced}>
           <Stack gap="sm">
             <Select
-              label="Telegram reply language"
+              label={msg.replyLanguage}
               value={read(replyLanguageDraft)}
-              options={REPLY_LANGUAGE_OPTIONS}
+              options={replyLanguageOptions()}
               onChange={(v) => edit(replyLanguageDraft, v as ReplyLanguageSetting)}
             />
             <Input
-              label="Reply timeout (seconds)"
+              label={msg.replyTimeout}
               value={read(timeoutDraft)}
               placeholder="300"
               onChange={(v) => edit(timeoutDraft, v)}
             />
             <Stack gap="xs">
               <Input
-                label="HTTP proxy URL"
+                label={msg.httpProxy}
                 value={read(proxyUrlDraft)}
                 onChange={(v) => edit(proxyUrlDraft, v)}
               />
               <Text muted size="xs">
-                Leave empty unless you need a proxy.
+                {msg.proxyHint}
               </Text>
             </Stack>
             {voiceOn && (
               <Input
-                label="Transcription model"
+                label={msg.transcriptionModel}
                 value={read(voiceModelDraft)}
                 placeholder={VOICE_DEFAULT_MODEL[voiceProvider]}
                 onChange={(v) => edit(voiceModelDraft, v)}
@@ -1536,16 +1491,16 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
           )}
           {confirming && (
             <Text tone="danger" size="xs">
-              Removing stops this bot and deletes its token, chats and settings.
+              {msg.removingNote}
             </Text>
           )}
           <Row gap="xs" justify="between" wrap>
             <Row gap="xs">
               <Button size="sm" disabled={isBusy} onPress={() => saveConfig(bridge, botName)}>
-                Save
+                {msg.save}
               </Button>
               <Button size="sm" variant="ghost" disabled={isBusy} onPress={closeEditor}>
-                Cancel
+                {msg.cancel}
               </Button>
             </Row>
             <Row gap="xs">
@@ -1555,7 +1510,7 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
                 disabled={isBusy || !bridge.config.hasToken}
                 onPress={() => testConnection(bridge.id)}
               >
-                Test connection
+                {msg.testConnection}
               </Button>
               {confirming ? (
                 <Button
@@ -1565,7 +1520,7 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
                   disabled={isBusy}
                   onPress={() => void removeBridge(bridge)}
                 >
-                  Confirm remove
+                  {msg.confirmRemove}
                 </Button>
               ) : (
                 <Button
@@ -1576,7 +1531,7 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
                   disabled={isBusy}
                   onPress={() => set(confirmRemoveId, bridge.id)}
                 >
-                  Remove
+                  {msg.remove}
                 </Button>
               )}
               {confirming && (
@@ -1587,7 +1542,7 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
                   disabled={isBusy}
                   onPress={() => set(confirmRemoveId, null)}
                 >
-                  Keep
+                  {msg.keep}
                 </Button>
               )}
             </Row>
@@ -1642,7 +1597,7 @@ function panelHeader(lines: string[], isBusy: boolean) {
         ))}
       </Stack>
       <Button size="sm" variant="ghost" disabled={isBusy} onPress={refreshAll}>
-        Refresh
+        {m().refresh}
       </Button>
     </Row>
   )
@@ -1650,14 +1605,15 @@ function panelHeader(lines: string[], isBusy: boolean) {
 
 // `grouped` puts each bridge's chats under its name; one bridge's chats need no heading.
 function chatsTab(bridges: BridgeView[], grouped: boolean) {
+  const msg = m()
   const chatCount = bridges.reduce((sum, b) => sum + b.bindings.length, 0)
   return (
-    <Tab value="bindings" label={`Chats (${chatCount})`}>
+    <Tab value="bindings" label={msg.chatsLabel(chatCount)}>
       {chatCount === 0 ? (
         <EmptyState
           icon="bot"
-          title="No active Telegram chats yet"
-          description="Send a message to your Telegram bot after configuring your allowlist."
+          title={msg.noChatsTitle}
+          description={msg.noChatsDescription}
         />
       ) : (
         <Stack gap="sm">
@@ -1671,19 +1627,19 @@ function chatsTab(bridges: BridgeView[], grouped: boolean) {
               : []),
             bridge.bindings.length === 0 ? (
               <Text key={`chats-empty:${bridge.id}`} muted size="xs">
-                No chats yet.
+                {msg.noChatsYet}
               </Text>
             ) : (
               <List
                 key={`chats:${bridge.id}`}
-                label={clip(`${bridgeLabel(bridge, bridge.name)} chat bindings`)}
+                label={clip(msg.chatBindings(bridgeLabel(bridge, bridge.name)))}
               >
                 {bridge.bindings.map((b) => (
                   <ListItem
                     key={b.tgChatId}
                     icon="bot"
                     title={clip(`TG ${b.tgChatId} -> ${b.botName}`)}
-                    description={b.orcaChatId ? `Orca chat: ${b.orcaChatId}` : 'Next message opens new chat'}
+                    description={b.orcaChatId ? msg.orcaChat(b.orcaChatId) : msg.nextOpensNew}
                   >
                     <Row gap="xs" align="center">
                       <RelativeTime at={b.updatedAt} muted />
@@ -1693,7 +1649,7 @@ function chatsTab(bridges: BridgeView[], grouped: boolean) {
                         variant="ghost"
                         onPress={() => void resetBinding(bridge.id, b.tgChatId)}
                       >
-                        Reset
+                        {msg.reset}
                       </Button>
                     </Row>
                   </ListItem>
@@ -1709,12 +1665,13 @@ function chatsTab(bridges: BridgeView[], grouped: boolean) {
 
 // `scoped`: one bridge's entries, with no bridge filter. null: every entry, with the bridge filter.
 function logsTab(state: BridgeState, scoped: BridgeLogEntry[] | null) {
+  const msg = m()
   const filter = read(logFilter)
   const canExport = host.has('files.saveAs')
   const bridgeNames = scoped ? null : new Map(state.bridges.map((b) => [b.id, bridgeLabel(b, b.name)]))
   const bridgeFilterOptions = [
-    { value: ALL_BRIDGES, label: 'All bridges' },
-    { value: PLUGIN_LOGS, label: 'Plugin' },
+    { value: ALL_BRIDGES, label: msg.allBridges },
+    { value: PLUGIN_LOGS, label: msg.plugin },
     ...state.bridges.map((b) => ({ value: b.id, label: clip(bridgeLabel(b, b.name)) }))
   ]
   // A persisted filter may name a bridge that was removed since.
@@ -1728,27 +1685,27 @@ function logsTab(state: BridgeState, scoped: BridgeLogEntry[] | null) {
   const shownLogs = entries.filter((entry) => matchesFilter(entry, filter))
 
   return (
-    <Tab value="logs" label={`Logs (${total})`}>
+    <Tab value="logs" label={msg.logsLabel(total)}>
       <Stack gap="xs">
         <Row gap="sm" align="end" justify="between" wrap>
           <Switch
-            label="Debug logging"
+            label={msg.debugLogging}
             checked={state.global.debugLogging}
             onChange={(v) => void setDebugLogging(v)}
           />
           <Row gap="sm" align="end" wrap>
             {!scoped && (
               <Select
-                label="Bridge"
+                label={msg.bridge}
                 value={bridgeFilter}
                 options={bridgeFilterOptions}
                 onChange={(v) => set(logBridgeFilter, v)}
               />
             )}
             <Select
-              label="Log level filter"
+              label={msg.logLevelFilter}
               value={filter}
-              options={LOG_FILTERS}
+              options={logFilters()}
               onChange={(v) => set(logFilter, v as LogFilter)}
             />
           </Row>
@@ -1756,7 +1713,7 @@ function logsTab(state: BridgeState, scoped: BridgeLogEntry[] | null) {
         <Row gap="xs" justify="end">
           {state.logs.length > 0 && (
             <Button size="xs" variant="ghost" onPress={clearLogs}>
-              Clear logs
+              {msg.clearLogs}
             </Button>
           )}
           <Button
@@ -1764,39 +1721,39 @@ function logsTab(state: BridgeState, scoped: BridgeLogEntry[] | null) {
             variant="outline"
             icon="download"
             disabled={!canExport}
-            tooltip={canExport ? undefined : EXPORT_UNAVAILABLE}
+            tooltip={canExport ? undefined : msg.exportUnavailable}
             onPress={exportLogs}
           >
-            Export logs
+            {msg.exportLogs}
           </Button>
         </Row>
         {!hasEntries ? (
           <EmptyState
             icon="info"
-            title="No activity logs yet"
-            description="Incoming Telegram messages and bridge events appear here."
+            title={msg.noLogsTitle}
+            description={msg.noLogsDescription}
           />
         ) : (
           <Stack gap="xs">
             <Text muted size="xs">
-              {`Showing ${shownLogs.length} of ${total} entries`}
+              {msg.showingEntries(shownLogs.length, total)}
             </Text>
             {shownLogs.length === 0 ? (
               <EmptyState
                 icon="filter"
-                title="No entries match this filter"
+                title={msg.noEntriesMatch}
                 description={
                   filter === 'debug' && !state.global.debugLogging
-                    ? 'Turn on Debug logging to record debug entries.'
+                    ? msg.turnOnDebug
                     : scoped
-                      ? 'Pick another level to see more entries.'
-                      : 'Pick another level or bridge to see more entries.'
+                      ? msg.pickLevel
+                      : msg.pickLevelOrBridge
                 }
               />
             ) : (
               logBlocks(shownLogs).map((block) =>
                 Array.isArray(block) ? (
-                  <List key={`list-${block[0].id}`} label="Bridge activity logs">
+                  <List key={`list-${block[0].id}`} label={msg.bridgeActivityLogs}>
                     {block.map((entry) => (
                       <ListItem
                         key={entry.id}
@@ -1814,7 +1771,7 @@ function logsTab(state: BridgeState, scoped: BridgeLogEntry[] | null) {
                     title={clip(block.entry.message)}
                     description={`${logMeta(block.entry, bridgeNames)} · ${formatTime(block.entry.at)}`}
                   >
-                    <CodeView code={block.details} label="Log details" wrap maxHeight="sm" />
+                    <CodeView code={block.details} label={msg.logDetails} wrap maxHeight="sm" />
                   </Collapsible>
                 )
               )
@@ -1828,16 +1785,16 @@ function logsTab(state: BridgeState, scoped: BridgeLogEntry[] | null) {
 
 function auditWho(entry: AuditEntry): string {
   if (entry.userLabel) return entry.userLabel
-  if (entry.source === 'panel') return 'Orca panel'
-  return entry.userId ?? 'Someone'
+  if (entry.source === 'panel') return m().orcaPanel
+  return entry.userId ?? m().someone
 }
 
 // "<time> · <role> · <chat>", skipping what the entry lacks; with every bridge shown, the bridge too.
 function auditMeta(entry: AuditEntry, bridgeNames: Map<string, string> | null): string {
   const parts = [formatTime(entry.at)]
   if (entry.roleName) parts.push(entry.roleName)
-  if (entry.chatId) parts.push(`chat ${entry.chatId}`)
-  if (bridgeNames) parts.push(bridgeNames.get(entry.bridgeId) ?? 'removed bridge')
+  if (entry.chatId) parts.push(m().chatMeta(entry.chatId))
+  if (bridgeNames) parts.push(bridgeNames.get(entry.bridgeId) ?? m().removedBridge)
   return clip(parts.join(' · '))
 }
 
@@ -1848,6 +1805,7 @@ function setAuditFilter<T>(filter: Atom<T>, value: T): void {
 
 // `allBridges`: Orca did not say which bot is selected, so the audit covers every bridge.
 function auditTab(state: BridgeState, allBridges: boolean) {
+  const msg = m()
   const load = read(audit)
   const action = read(auditActionFilter)
   const result = read(auditResultFilter)
@@ -1857,38 +1815,38 @@ function auditTab(state: BridgeState, allBridges: boolean) {
   let body
   if (load.status === 'failed') {
     body = (
-      <Callout tone="danger" title="Could not load the audit">
+      <Callout tone="danger" title={msg.couldNotLoadAudit}>
         <Text size="xs">{clip(load.reason)}</Text>
       </Callout>
     )
   } else if (load.status !== 'ready') {
     body = (
       <Row gap="sm" align="center">
-        <Spinner label="Loading the audit" />
-        <Text muted>Loading the audit...</Text>
+        <Spinner label={msg.loadingAudit} />
+        <Text muted>{msg.loadingAudit}...</Text>
       </Row>
     )
   } else if (load.entries.length === 0) {
     body = filtered ? (
-      <EmptyState icon="filter" title="No entries match these filters" description="Pick another action or result." />
+      <EmptyState icon="filter" title={msg.noEntriesMatchFilters} description={msg.pickActionOrResult} />
     ) : (
-      <EmptyState icon="info" title="Nothing recorded yet." />
+      <EmptyState icon="info" title={msg.nothingRecorded} />
     )
   } else {
     body = (
       <Stack gap="xs">
         <Text muted size="xs">
-          {`Showing ${load.entries.length} of ${load.total}`}
+          {msg.showingOf(load.entries.length, load.total)}
         </Text>
-        <List label="Audit entries">
+        <List label={msg.auditEntries}>
           {load.entries.map((entry) => (
             <ListItem
               key={entry.id}
               icon={entry.source === 'panel' ? 'settings' : 'bot'}
-              title={clip(`${auditWho(entry)} · ${AUDIT_ACTION_LABEL[entry.action]}${entry.target ? ` ${entry.target}` : ''}`)}
+              title={clip(`${auditWho(entry)} · ${msg.auditAction[entry.action]}${entry.target ? ` ${entry.target}` : ''}`)}
               description={auditMeta(entry, bridgeNames)}
             >
-              {entry.result === 'refused' && <Badge tone="danger">Refused</Badge>}
+              {entry.result === 'refused' && <Badge tone="danger">{msg.auditResult.refused}</Badge>}
             </ListItem>
           ))}
         </List>
@@ -1897,26 +1855,26 @@ function auditTab(state: BridgeState, allBridges: boolean) {
   }
 
   return (
-    <Tab value="audit" label="Audit">
+    <Tab value="audit" label={msg.auditTab}>
       <Stack gap="xs">
         <Row gap="sm" align="end" justify="between" wrap>
           <Row gap="sm" align="end" wrap>
             <Select
-              label="Action"
+              label={msg.action}
               value={action}
-              options={AUDIT_ACTION_OPTIONS}
+              options={auditActionOptions()}
               onChange={(v) => setAuditFilter(auditActionFilter, v as AuditActionFilter)}
             />
             <Select
-              label="Result"
+              label={msg.result}
               value={result}
-              options={AUDIT_RESULT_OPTIONS}
+              options={auditResultOptions()}
               onChange={(v) => setAuditFilter(auditResultFilter, v as AuditResultFilter)}
             />
           </Row>
           {host.has('files.saveAs') && (
             <Button size="xs" variant="outline" icon="download" onPress={exportAudit}>
-              Export
+              {msg.export}
             </Button>
           )}
         </Row>
@@ -1926,19 +1884,17 @@ function auditTab(state: BridgeState, allBridges: boolean) {
   )
 }
 
-const SELECT_BOT_HINT = 'Select a bot in the left sidebar to see its Telegram bridge.'
-const ALL_BRIDGES_NOTE = 'Showing all bridges: Orca did not say which bot is selected.'
-
 export default function Panel() {
   const state = read(bridgeState)
   const focused = read(focus)
   const isBusy = read(busy)
   const notice = read(feedback)
+  const msg = m()
 
   if (!state || !focused) {
     if (!state && notice) {
       return (
-        <Callout tone="danger" title="Telegram Bridge failed to load">
+        <Callout tone="danger" title={msg.failedToLoad}>
           <Text size="xs">{notice.text}</Text>
         </Callout>
       )
@@ -1946,8 +1902,8 @@ export default function Panel() {
     return (
       <Stack gap="md">
         <Row gap="sm" align="center">
-          <Spinner label="Loading Telegram Bridge" />
-          <Text muted>Loading Telegram Bridge...</Text>
+          <Spinner label={msg.loadingPanel} />
+          <Text muted>{msg.loadingPanel}...</Text>
         </Row>
       </Stack>
     )
@@ -1963,12 +1919,12 @@ export default function Panel() {
     const orphans = state.bridges.filter((b) => isOrphan(b, state))
     return (
       <Stack gap="md">
-        <EmptyState icon="bot" title={SELECT_BOT_HINT} />
+        <EmptyState icon="bot" title={msg.selectBotHint} />
         {orphans.length > 0 && noticeCallout}
-        {orphans.length > 0 && <Heading level={3}>Bridges without an Orca bot</Heading>}
+        {orphans.length > 0 && <Heading level={3}>{msg.bridgesWithoutBot}</Heading>}
         {orphans.length > 0 && (
           <Text muted size="xs">
-            Their Orca bot no longer exists. Edit or remove them.
+            {msg.orphansText}
           </Text>
         )}
         {bridgeCards(orphans, (b) => b.config.orcaBot, isBusy)}
@@ -1982,26 +1938,26 @@ export default function Panel() {
     const connectedCount = state.bridges.filter((b) => b.status === 'connected').length
     const summary =
       state.bridges.length === 0
-        ? 'No bridges yet'
-        : `${state.bridges.length} ${state.bridges.length === 1 ? 'bridge' : 'bridges'} · ${connectedCount} connected`
+        ? msg.noBridgesYet
+        : msg.bridgesConnected(state.bridges.length, connectedCount)
     return (
       <Stack gap="md">
-        {panelHeader([summary, ALL_BRIDGES_NOTE], isBusy)}
+        {panelHeader([summary, msg.allBridgesNote], isBusy)}
         {noticeCallout}
-        <Tabs label="Telegram Bridge sections" value={read(activeTab)} onChange={selectTab}>
-          <Tab value="setup" label="Setup">
+        <Tabs label={msg.tabsLabel} value={read(activeTab)} onChange={selectTab}>
+          <Tab value="setup" label={msg.setupTab}>
             <Stack gap="sm">
               {state.bridges.length === 0 && (
                 <EmptyState
                   icon="bot"
-                  title="No bridges yet"
-                  description="A bridge connects one Telegram bot to one Orca bot. Add one to start."
+                  title={msg.noBridgesYet}
+                  description={msg.noBridgesDescription}
                 />
               )}
               {bridgeCards(state.bridges, (b) => b.config.orcaBot, isBusy)}
               <Row gap="xs">
                 <Button size="sm" variant="outline" icon="add" disabled={isBusy} onPress={() => addBridge()}>
-                  Add bridge
+                  {msg.addBridge}
                 </Button>
               </Row>
             </Stack>
@@ -2019,17 +1975,17 @@ export default function Panel() {
   const bridges = bridge ? [bridge] : []
   return (
     <Stack gap="md">
-      {panelHeader([`${bot.name} · ${bridge ? statusMeta(bridge.status).label : 'no bridge yet'}`], isBusy)}
+      {panelHeader([`${bot.name} · ${bridge ? statusMeta(bridge.status).label : msg.noBridgeYet}`], isBusy)}
       {noticeCallout}
-      <Tabs label="Telegram Bridge sections" value={read(activeTab)} onChange={selectTab}>
-        <Tab value="setup" label="Setup">
+      <Tabs label={msg.tabsLabel} value={read(activeTab)} onChange={selectTab}>
+        <Tab value="setup" label={msg.setupTab}>
           <Stack gap="sm">
             {bridgeCards(bridges, () => bot.name, isBusy)}
             {!bridge && (
               <EmptyState
                 icon="bot"
-                title={clip(`No Telegram bridge for ${bot.name}`)}
-                description="A bridge connects one Telegram bot to this Orca bot."
+                title={clip(msg.noBridgeFor(bot.name))}
+                description={msg.bridgeConnectsThisBot}
               />
             )}
             {!bridge && (
@@ -2041,7 +1997,7 @@ export default function Panel() {
                   disabled={isBusy}
                   onPress={() => addBridge(bot.name)}
                 >
-                  Add bridge
+                  {msg.addBridge}
                 </Button>
               </Row>
             )}
