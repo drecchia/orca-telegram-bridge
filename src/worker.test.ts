@@ -257,9 +257,6 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
     async runAutomation(id) {
       triggeredAutomations.push(id)
     },
-    async listAutomationRuns() {
-      return []
-    },
     async openPanel(pluginKey, panelId) {
       openedPanels.push({ pluginKey, panelId })
     },
@@ -480,6 +477,100 @@ test('a direct reply that is only NO_REPLY sends nothing to Telegram; words befo
     answer = 'Nothing changed. NO_REPLY'
     await within(controller.handleIncomingUpdate(textUpdate(3, 555000111, 'third')), 'words before the marker')
     assert.equal(repliesTo(103).at(-1)?.text, 'Nothing changed.')
+  } finally {
+    await within(controller.dispose(), 'dispose')
+    await worker.deactivate()
+  }
+})
+
+// Issue #29: of a direct answer only the bot's final message goes, and a message that opens with
+// NO_REPLY (a quiet note after a background report) sends nothing.
+test('a direct reply sends only the final bot message; one opening with NO_REPLY sends nothing', async () => {
+  const host = mockHost({
+    capabilities: CAPABILITIES,
+    secrets: { botToken: '123456:TEST_TOKEN' },
+    settings: { enabled: false, defaultBot: 'Assistant', allowedUserIds: '555000111', proxyUrl: '', replyTimeoutSec: 300 }
+  })
+  const deps = makeMockDeps()
+  let answers: string[] = []
+  const readSession = deps.orcaCli.readSession
+  deps.orcaCli.readSession = async (sessionId) => {
+    const session = await readSession(sessionId)
+    const lastUser = session.entries.map((e) => e.role).lastIndexOf('user')
+    return {
+      ...session,
+      entries: [
+        ...session.entries.slice(0, lastUser + 1),
+        ...answers.map((text) => ({ kind: 'message', role: 'assistant' as const, text }))
+      ]
+    }
+  }
+  const { controller, worker } = await mountController(host, { telegram: deps.telegram, orcaCli: deps.orcaCli, logFlushMs: 0 })
+  const repliesTo = (messageId: number) => deps.sentMessages.filter((m) => m.replyToMessageId === messageId)
+  try {
+    answers = ['Let me check the database.', 'Two invoices are due.']
+    await within(controller.handleIncomingUpdate(textUpdate(1, 555000111, 'what is due?')), 'final only')
+    assert.deepEqual(repliesTo(101).map((m) => m.text), ['Two invoices are due.'])
+
+    answers = ['Delegating to a background agent.', 'NO_REPLY ---NOTE--- the agent reported nothing new']
+    await within(controller.handleIncomingUpdate(textUpdate(2, 555000111, 'anything new?')), 'quiet note')
+    assert.deepEqual(repliesTo(102), [])
+    assert.equal(deps.sentMessages.some((m) => /NO_REPLY|NOTE|background agent|check the database/.test(m.text)), false)
+  } finally {
+    await within(controller.dispose(), 'dispose')
+    await worker.deactivate()
+  }
+})
+
+// Issue #29: "this one" in a reply means nothing without the message it replies to.
+test('a reply or a forward brings the quoted or forwarded text to the Orca bot, fenced as data', async () => {
+  const host = mockHost({
+    capabilities: CAPABILITIES,
+    secrets: { botToken: '123456:TEST_TOKEN' },
+    settings: { enabled: false, defaultBot: 'Assistant', allowedUserIds: '555000111', proxyUrl: '', replyTimeoutSec: 300 }
+  })
+  const deps = makeMockDeps()
+  const { controller, worker } = await mountController(host, { telegram: deps.telegram, orcaCli: deps.orcaCli, logFlushMs: 0 })
+  const update = (updateId: number, message: Partial<TelegramMessage>): TelegramUpdate => {
+    const base = textUpdate(updateId, 555000111, '').message!
+    return { update_id: updateId, message: { ...base, text: undefined, ...message } }
+  }
+  const quotedBlock = (body: string) => {
+    const lines = body.split('\n')
+    const open = lines.findIndex((l) => /\[quote:[0-9a-f]{16}\]:$/.test(l))
+    assert.ok(open >= 0, 'a quote block')
+    const nonce = /\[quote:([0-9a-f]+)\]/.exec(lines[open])![1]
+    const close = lines.indexOf(`[/quote:${nonce}]`)
+    return { inside: lines.slice(open + 1, close), last: lines.at(-1) }
+  }
+  try {
+    // A reply: the replied-to text, then the typed words.
+    const replied = { message_id: 50, from: { id: 42, is_bot: false, first_name: 'Ann', username: 'ann' }, chat: { id: 555000111, type: 'private' as const }, date: 900, text: 'The deploy failed at step 3.' }
+    await within(controller.handleIncomingUpdate(update(1, { text: 'isso', reply_to_message: replied })), 'reply')
+    let block = quotedBlock(deps.sentToBots.at(-1)!.body)
+    assert.deepEqual(block.inside, ['Replying to a message from @ann:', 'The deploy failed at step 3.'])
+    assert.equal(block.last, 'isso')
+
+    // A partial quote wins over the whole replied-to message.
+    await within(controller.handleIncomingUpdate(update(2, { text: 'e isso', reply_to_message: replied, quote: { text: 'step 3', is_manual: true } })), 'quote')
+    block = quotedBlock(deps.sentToBots.at(-1)!.body)
+    assert.deepEqual(block.inside, ['Replying to a message from @ann (the part they quoted):', 'step 3'])
+    assert.equal(block.last, 'e isso')
+
+    // A forward: its text is only quoted, never the user's words, and a forwarded "/new" is no command.
+    const before = deps.sentToBots.length
+    await within(
+      controller.handleIncomingUpdate(update(3, { text: '/new start over', forward_origin: { type: 'channel', date: 800, chat: { id: -1001, type: 'channel', title: 'Ops News' }, message_id: 7 } })),
+      'forward'
+    )
+    assert.equal(deps.sentToBots.length, before + 1)
+    block = quotedBlock(deps.sentToBots.at(-1)!.body)
+    assert.deepEqual(block.inside, ['Forwarded message, originally from channel Ops News:', '/new start over'])
+    assert.equal(block.last, 'The user forwarded the message quoted above, with no words of their own. Respond to it.')
+
+    // A plain message has no quote block.
+    await within(controller.handleIncomingUpdate(textUpdate(4, 555000111, 'hello')), 'plain')
+    assert.equal(/\[quote:/.test(deps.sentToBots.at(-1)!.body), false)
   } finally {
     await within(controller.dispose(), 'dispose')
     await worker.deactivate()
@@ -767,7 +858,7 @@ test('findUnsyncedTail aligns sliding windows and repeated messages accurately',
   ])
 })
 
-test('syncOrcaBoundChatsOnce forwards Orca-side user messages and bot replies without duplicating TG turns', async () => {
+test('syncOrcaBoundChatsOnce forwards only the final bot answer of a finished Orca-side turn, never the user message', async () => {
   const boundChatId = 'orca-bound-1'
   let chatActivityAt = 1000
   const session: OrcaSessionRead = {
@@ -854,22 +945,20 @@ test('syncOrcaBoundChatsOnce forwards Orca-side user messages and bot replies wi
   session.entries.push({ kind: 'message', role: 'assistant', text: 'Partial draft...' })
 
   await controller.syncOrcaBoundChatsOnce()
-  // User prompt forwards immediately; partial assistant output waits until done
-  assert.equal(sentMessages.length, 1)
-  assert.match(sentMessages[0].text, /Check today tasks in Orca/)
+  // The user message never goes (Orca does not say who wrote it); the turn is still open.
+  assert.equal(sentMessages.length, 0)
 
-  // 3. Bot finishes in Orca -> assistant reply forwards to Telegram
+  // 3. Bot finishes in Orca -> only its final message goes, not the narration before it
   session.state = 'done'
   session.entries.push({ kind: 'message', role: 'assistant', text: 'Final answer.' })
 
   await controller.syncOrcaBoundChatsOnce()
-  assert.equal(sentMessages.length, 2)
-  assert.match(sentMessages[1].text, /Partial draft\.\.\./)
-  assert.match(sentMessages[1].text, /Final answer\./)
+  assert.equal(sentMessages.length, 1)
+  assert.equal(sentMessages[0].text, 'Final answer.')
 
   // 4. Subsequent poll with no new activity sends nothing
   await controller.syncOrcaBoundChatsOnce()
-  assert.equal(sentMessages.length, 2)
+  assert.equal(sentMessages.length, 1)
 
   // 5. Turning syncOrcaOutbound off stops forwarding new Orca messages
   await manager.saveConfig(saveInput(controller, { enabled: false, syncOrcaOutbound: false }))
@@ -877,13 +966,15 @@ test('syncOrcaBoundChatsOnce forwards Orca-side user messages and bot replies wi
   session.entries.push({ kind: 'message', role: 'user', text: 'Should stay local' })
   session.entries.push({ kind: 'message', role: 'assistant', text: 'Local reply' })
   await controller.syncOrcaBoundChatsOnce()
-  assert.equal(sentMessages.length, 2)
+  assert.equal(sentMessages.length, 1)
 
   await controller.dispose()
   await capturedWorker.deactivate()
 })
 
-test('sync skips Orca automation prompts, scheduled runs and NO_REPLY answers but forwards the answers', async () => {
+// Issue #29: every user message in an Orca chat may be something Orca injected (a scheduled run's
+// prompt with no marker, an event, mail, a background-task notice), so none is mirrored.
+test('sync never mirrors injected prompts or notices and sends only final, non-NO_REPLY answers (#29)', async () => {
   const boundChatId = 'orca-bound-auto'
   let chatActivityAt = 1000
   const session: OrcaSessionRead = {
@@ -895,7 +986,6 @@ test('sync skips Orca automation prompts, scheduled runs and NO_REPLY answers bu
     ]
   }
   const sent: string[] = []
-  let runReads = 0
   const host = mockHost({
     capabilities: ['storage:own', 'secrets:own', 'settings:own', 'notifications:show'],
     secrets: { botToken: '123456:TEST_TOKEN' },
@@ -937,21 +1027,6 @@ test('sync skips Orca automation prompts, scheduled runs and NO_REPLY answers bu
       },
       async readSession() {
         return { ...session, entries: [...session.entries] }
-      },
-      // Orca runs an automation in a reused chat by sending its prompt with no marker.
-      async listAutomations() {
-        return [
-          { id: 'auto-daily', name: 'Daily balance', enabled: true, prompt: 'Check the balance and post it.' },
-          // Ran in another chat: the same words typed here are the owner's.
-          { id: 'auto-other', name: 'Elsewhere', enabled: true, prompt: 'Typed in Orca' }
-        ]
-      },
-      async listAutomationRuns() {
-        runReads++
-        return [
-          { automationId: 'auto-daily', chatSessionId: boundChatId, startedAt: Date.now() },
-          { automationId: 'auto-other', chatSessionId: 'another-chat', startedAt: Date.now() }
-        ]
       }
     }
   })
@@ -960,69 +1035,107 @@ test('sync skips Orca automation prompts, scheduled runs and NO_REPLY answers bu
     orcaCli: deps.orcaCli,
     pollIntervalMs: 10
   })
+  const turn = async (entries: { role: 'user' | 'assistant'; text: string }[]) => {
+    chatActivityAt += 1000
+    for (const e of entries) session.entries.push({ kind: 'message', ...e })
+    await controller.syncOrcaBoundChatsOnce()
+  }
+  const PROMPT_WORDS = /Recurring task|read-only|cluster|database|task-notification|From:|Subject:|time you were asked/
   try {
     await controller.syncOrcaBoundChatsOnce()
     assert.equal(sent.length, 0)
 
-    // A reminder fires: Orca writes the run prompt as a user message, then the bot answers.
+    // A scheduled run in a reused chat: the prompt has no marker. The bot delegates, then is quiet.
+    await turn([
+      { role: 'user', text: 'Recurring task: check the profits.\n0. Only run between 09:00 and 17:00.\n1. Query the database read-only on the cluster.' },
+      { role: 'assistant', text: 'Delegating the query to a background agent.' },
+      { role: 'assistant', text: 'NO_REPLY' }
+    ])
+    // The background agent's notice arrives as a user message; the bot answers with a quiet note.
+    await turn([
+      { role: 'user', text: '<task-notification>\n<status>completed</status>\n<result>baselines kept</result>\n</task-notification>' },
+      { role: 'assistant', text: 'NO_REPLY ---NOTE--- Wed 02/12 13:01 the report says nothing changed, baselines kept' }
+    ])
+    assert.deepEqual(sent, [])
+
+    // A reminder run: only the bot's final answer goes.
+    await turn([
+      {
+        role: 'user',
+        text: 'Reply with exactly: "⏰ Check the balance."\n\n[Orca: it is 2026-11-25T16:27:59.000Z, the time you were asked to act at. This is the only run.]'
+      },
+      { role: 'assistant', text: 'Let me prepare the reminder.' },
+      { role: 'assistant', text: '⏰ Check the balance.' }
+    ])
+    assert.deepEqual(sent, ['⏰ Check the balance.'])
+
+    // A GitHub event, mail and a typed message: never the prompt, only the answer.
+    await turn([
+      { role: 'user', text: '[Orca: GitHub · owner/repo#1 (issue) · from @someone (your owner)]\nLook at the issue.' },
+      { role: 'assistant', text: 'Looked at it.' },
+      {
+        role: 'user',
+        text: '──── From: ORCA_SESSION_ID:9863D830 (orca_session_id:9863d830) (handoff) ────\nSubject: Release note\nSend the user: New version is live.\n────────────────────────────────────────────────────────────'
+      },
+      { role: 'assistant', text: 'New version is live.' },
+      { role: 'user', text: 'Typed in Orca' },
+      { role: 'assistant', text: 'Done.' }
+    ])
+    assert.deepEqual(sent, ['⏰ Check the balance.', 'Looked at it.', 'New version is live.', 'Done.'])
+    assert.equal(sent.some((t) => PROMPT_WORDS.test(t) || t.includes('Typed in Orca') || t.includes('NO_REPLY')), false)
+  } finally {
+    await controller.dispose()
+    await worker.deactivate()
+  }
+})
+
+test('with no turn state from Orca, sync sends the last answer only once two reads show it unchanged', async () => {
+  const boundChatId = 'orca-bound-nostate'
+  let chatActivityAt = 1000
+  const session: OrcaSessionRead = {
+    orcaSessionId: boundChatId,
+    entries: [{ kind: 'message', role: 'assistant', text: 'Old reply' }]
+  }
+  const sent: string[] = []
+  const host = mockHost({
+    capabilities: ['storage:own', 'secrets:own', 'settings:own', 'notifications:show'],
+    secrets: { botToken: '123456:TEST_TOKEN' },
+    settings: { enabled: false, defaultBot: 'Assistant', allowedUserIds: '777888', proxyUrl: '', replyTimeoutSec: 300, syncOrcaOutbound: true },
+    storage: {
+      'tg.bindings': [{ tgChatId: '777888', botId: 'bot-1', botName: 'Assistant', orcaChatId: boundChatId, updatedAt: 1000 }]
+    }
+  })
+  const deps = makeMockDeps({
+    telegram: {
+      async sendMessage(_token, params) {
+        sent.push(params.text)
+        return { message_id: 100 + sent.length, chat: { id: Number(params.chatId), type: 'private' }, date: 1000 }
+      }
+    },
+    orcaCli: {
+      async listBotChats() {
+        return [{ id: boundChatId, title: 'Bound', lastActivityAt: chatActivityAt, lastAsked: null, lastSaid: null, home: false, self: false, closed: false }]
+      },
+      async readSession() {
+        return { ...session, entries: [...session.entries] }
+      }
+    }
+  })
+  const { controller, worker } = await mountController(host, { telegram: deps.telegram, orcaCli: deps.orcaCli, pollIntervalMs: 10 })
+  try {
+    await controller.syncOrcaBoundChatsOnce()
     chatActivityAt = 2000
-    session.entries.push({
-      kind: 'message',
-      role: 'user',
-      text: 'Reminder set by the Telegram user. Reply with exactly: "⏰ Check the balance."\n\n[Orca: it is 2026-11-25T16:27:59.000Z, the time you were asked to act at. This is the only run.]'
-    })
-    session.entries.push({ kind: 'message', role: 'assistant', text: '⏰ Check the balance.' })
+    session.entries.push({ kind: 'message', role: 'user', text: 'What is due?' }, { kind: 'message', role: 'assistant', text: 'Checking…' })
     await controller.syncOrcaBoundChatsOnce()
-    assert.equal(sent.length, 1)
-    assert.match(sent[0], /Check the balance/)
-    assert.equal(/time you were asked to act at|Reminder set by/.test(sent[0]), false)
-
-    // A run that ends quiet sends nothing, on this tick or the next.
-    chatActivityAt = 3000
-    session.entries.push({
-      kind: 'message',
-      role: 'user',
-      text: 'Look up the balance and report it.\n\n[Orca: it is 2026-11-25T16:45:00.000Z, the time you were asked to act at. This is the only run.]'
-    })
-    session.entries.push({ kind: 'message', role: 'assistant', text: 'NO_REPLY' })
+    assert.deepEqual(sent, [])
+    // The bot is still writing: the turn changed, so it is not done yet.
+    session.entries.push({ kind: 'message', role: 'assistant', text: 'Two invoices are due.' })
     await controller.syncOrcaBoundChatsOnce()
+    assert.deepEqual(sent, [])
     await controller.syncOrcaBoundChatsOnce()
-    assert.equal(sent.length, 1)
-
-    // A scheduled run of an automation in this reused chat: only the bot's answer goes.
-    chatActivityAt = 3500
-    session.entries.push({ kind: 'message', role: 'user', text: 'Check the balance and post it.\r\n' })
-    session.entries.push({ kind: 'message', role: 'assistant', text: 'Balance: 10.' })
+    assert.deepEqual(sent, ['Two invoices are due.'])
     await controller.syncOrcaBoundChatsOnce()
-    assert.equal(sent.length, 2)
-    // Orca's runs are read only once a message may be a scheduled run, once per sync cycle.
-    assert.equal(runReads, 1)
-    assert.match(sent[1], /Balance: 10\./)
-
-    // What the owner types in Orca still reaches Telegram, even when an automation elsewhere has
-    // the same words.
-    chatActivityAt = 4000
-    session.entries.push({ kind: 'message', role: 'user', text: 'Typed in Orca' })
-    session.entries.push({ kind: 'message', role: 'assistant', text: 'Done.' })
-    await controller.syncOrcaBoundChatsOnce()
-    assert.equal(sent.length, 4)
-    assert.equal(runReads, 2)
-    assert.match(sent[2], /Typed in Orca/)
-    assert.match(sent[3], /Done\./)
-
-    // Mail from another agent (the bot's Home Chat asking it to message this user): only the bot's
-    // answer goes.
-    chatActivityAt = 5000
-    session.entries.push({
-      kind: 'message',
-      role: 'user',
-      text: '──── From: ORCA_SESSION_ID:9863D830 (orca_session_id:9863d830) (handoff) ────\nSubject: Release note\nSend the user: New version is live.\n[Reply: orca orchestration reply --id msg_1 --body "..."]\n────────────────────────────────────────────────────────────'
-    })
-    session.entries.push({ kind: 'message', role: 'assistant', text: 'New version is live.' })
-    await controller.syncOrcaBoundChatsOnce()
-    assert.equal(sent.length, 5)
-    assert.match(sent[4], /New version is live\./)
-    assert.equal(/From:|Subject:|orchestration reply/.test(sent[4]), false)
+    assert.deepEqual(sent, ['Two invoices are due.'])
   } finally {
     await controller.dispose()
     await worker.deactivate()
@@ -3989,7 +4102,7 @@ test("'all' + learn: every line waits in the group's file, even when called; a b
     const saved = [
       `[${when}] Member (777888): the deploy failed again`,
       `[${when}] Member (777888): what is due today?`,
-      `[${when}] Member (777888): and this?`,
+      `[${when}] Member (777888): [Replying to your earlier message] and this?`,
       '  second line'
     ].join('\n')
     assert.deepEqual(await learnFiles(learnDir), { [LEARN_FILE]: `${saved}\n` })
@@ -4207,6 +4320,7 @@ test("'all' + learn: Orca-side sync skips the group's chat and still serves priv
     activity = 2000
     for (const session of Object.values(sessions)) {
       session.entries.push({ kind: 'message', role: 'user', text: 'Typed in Orca' })
+      session.entries.push({ kind: 'message', role: 'assistant', text: 'Answer from Orca' })
     }
     await controller.syncOrcaBoundChatsOnce()
     assert.deepEqual(deps.sentMessages.map((m) => String(m.chatId)), ['777888'])

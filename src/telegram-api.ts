@@ -70,6 +70,8 @@ export type TelegramMessageEntity = {
 export type TelegramMessage = {
   message_id: number
   from?: TelegramUser
+  // Who posted it when that is a chat (a channel post, an anonymous group admin).
+  sender_chat?: TelegramChat
   chat: TelegramChat
   date: number
   text?: string
@@ -77,6 +79,34 @@ export type TelegramMessage = {
   entities?: TelegramMessageEntity[]
   caption_entities?: TelegramMessageEntity[]
   reply_to_message?: TelegramMessage
+  // The part of the replied-to message the user picked to quote, when they picked one.
+  quote?: TelegramTextQuote
+  // A reply to a message in another chat (or another topic).
+  external_reply?: TelegramExternalReply
+  // Set on a forwarded message: who wrote it first.
+  forward_origin?: TelegramMessageOrigin
+  // A service message opening a forum topic; every plain message in the topic "replies" to it.
+  forum_topic_created?: { name: string }
+  photo?: TelegramPhotoSize[]
+  document?: TelegramDocument
+  voice?: TelegramAudio
+  audio?: TelegramAudio
+}
+
+export type TelegramTextQuote = {
+  text: string
+  is_manual?: boolean
+}
+
+export type TelegramMessageOrigin =
+  | { type: 'user'; date: number; sender_user: TelegramUser }
+  | { type: 'hidden_user'; date: number; sender_user_name: string }
+  | { type: 'chat'; date: number; sender_chat: TelegramChat; author_signature?: string }
+  | { type: 'channel'; date: number; chat: TelegramChat; message_id: number; author_signature?: string }
+
+export type TelegramExternalReply = {
+  origin: TelegramMessageOrigin
+  chat?: TelegramChat
   photo?: TelegramPhotoSize[]
   document?: TelegramDocument
   voice?: TelegramAudio

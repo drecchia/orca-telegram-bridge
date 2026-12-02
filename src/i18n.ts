@@ -109,7 +109,6 @@ export type Messages = {
   shortenedNote: string
   tableMarker: (n: number) => string
   tableCaption: (n: number) => string
-  orcaUserMessageHeader: (botName: string) => string
   help: (info: HelpInfo) => string
   status: (info: StatusInfo) => string
   currentSuffix: string
@@ -212,7 +211,6 @@ const en: Messages = {
   shortenedNote: '(The reply was too long and was shortened. Open Orca to see the full text.)',
   tableMarker: (n) => `📊 **Table ${n}** (see image below)`,
   tableCaption: (n) => `Table ${n}`,
-  orcaUserMessageHeader: (botName) => `🗣️ **You sent in Orca (${botName}):**`,
   help: ({ botName, orcaChatId, syncOn, commands }) =>
     [
       `Current bot: ${botName || '(none found)'}`,
@@ -343,7 +341,6 @@ const ptBR: Messages = {
   shortenedNote: '(A resposta era longa demais e foi encurtada. Abra o Orca para ver o texto completo.)',
   tableMarker: (n) => `📊 **Tabela ${n}** (veja a imagem abaixo)`,
   tableCaption: (n) => `Tabela ${n}`,
-  orcaUserMessageHeader: (botName) => `🗣️ **Você enviou no Orca (${botName}):**`,
   help: ({ botName, orcaChatId, syncOn, commands }) =>
     [
       `Bot atual: ${botName || '(nenhum encontrado)'}`,
@@ -473,7 +470,6 @@ const es: Messages = {
   shortenedNote: '(La respuesta era demasiado larga y se acortó. Abre Orca para ver el texto completo.)',
   tableMarker: (n) => `📊 **Tabla ${n}** (mira la imagen abajo)`,
   tableCaption: (n) => `Tabla ${n}`,
-  orcaUserMessageHeader: (botName) => `🗣️ **Enviaste en Orca (${botName}):**`,
   help: ({ botName, orcaChatId, syncOn, commands }) =>
     [
       `Bot actual: ${botName || '(ninguno encontrado)'}`,
@@ -602,7 +598,6 @@ const zhCN: Messages = {
   shortenedNote: '（回复过长已截断，请在 Orca 中查看完整内容）',
   tableMarker: (n) => `📊 **表格 ${n}**（见下方图片）`,
   tableCaption: (n) => `表格 ${n}`,
-  orcaUserMessageHeader: (botName) => `🗣️ **你在 Orca (${botName}) 发送：**`,
   help: ({ botName, orcaChatId, syncOn, commands }) =>
     [
       `当前连接 Bot：${botName || '(未检测到)'}`,

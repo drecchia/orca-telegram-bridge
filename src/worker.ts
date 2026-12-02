@@ -23,17 +23,13 @@ import {
   extractMessageItems,
   findUnsyncedTail,
   getOrcaBinary,
-  isOrcaAutomationRunMessage,
-  isOrcaOrchestrationMailMessage,
-  isTelegramOriginatedUserMessage,
   OrcaCliError,
   pickPluginKey,
-  type OrcaAutomationRun,
-  type OrcaAutomationSummary,
   type OrcaCliRunner,
   type OrcaMessageItem,
   withoutQuietMarker
 } from './orca-bridge'
+import { clipQuoted, telegramMessageContext } from './telegram-context'
 import {
   extractAttachments,
   loadLocalAttachment,
@@ -139,9 +135,6 @@ const SLOW_CLI_CALL_MS = 2000
 const LOG_FLUSH_MS = 1000
 const BLOCK_LOG_INTERVAL_MS = 60_000
 const TRANSCRIBE_TIMEOUT_MS = 60_000
-// Orca's page size for `automations runs`, and how recent a run must be to explain a chat message.
-const AUTOMATION_RUNS_LIMIT = 100
-const AUTOMATION_RUN_WINDOW_MS = 24 * 60 * 60 * 1000
 // Clicking through bots in Orca's sidebar asks for the focused bot each time; the workspace list
 // is reused this long so fast clicking does not ask Orca for it again and again.
 const WORKSPACE_LIST_CACHE_MS = 5000
@@ -150,11 +143,6 @@ const WORKING_LINE_AFTER_MS = 20_000
 const WORKING_LINE_EVERY_MS = 15_000
 // How long a failed answer's [Try again] and [Details] keep working; in memory only.
 const FAILED_ANSWER_TTL_MS = 30 * 60 * 1000
-
-// A chat entry may differ from the stored prompt in line endings and outer whitespace.
-function normalizePrompt(text: string): string {
-  return text.replace(/\r\n/g, '\n').trim()
-}
 
 // Starts the text sent to the Orca bot in place of a voice message or audio file.
 const VOICE_PREFIX = '[Voice message, transcribed]'
@@ -174,6 +162,9 @@ type SyncCursor = {
   tailHashes: string[]
   lastActivityAt?: number
   pendingWorking?: boolean
+  // With no turn state from Orca, the hash of the open turn's last read: the turn counts as done
+  // once a later read shows it unchanged.
+  openTurnHash?: string
 }
 
 export type BridgeDeps = {
@@ -412,7 +403,6 @@ type FailedAnswer = {
   detail: string
   expiresAt: number
 }
-type AutomationSnapshot = { runs: OrcaAutomationRun[]; automations: OrcaAutomationSummary[] }
 
 function indentLines(text: string): string {
   return text
@@ -796,8 +786,6 @@ function traceOrcaCli(cli: OrcaCliRunner, tracer: Tracer): OrcaCliRunner {
     listAutomations: () =>
       trace('orca automations list', () => cli.listAutomations(), (list) => `${list.length} automation(s)`),
     runAutomation: (id) => trace(`orca automations run ${id}`, () => cli.runAutomation(id)),
-    listAutomationRuns: (limit) =>
-      trace(`orca automations runs --limit ${limit}`, () => cli.listAutomationRuns(limit), (runs) => `${runs.length} run(s)`),
     sendToBot: (params) =>
       trace(
         `orca orchestration send --to bot:${params.botName} --chat ${params.chatId}`,
@@ -865,7 +853,6 @@ export class BridgeRuntime {
   private readonly activeTelegramOrcaChats = new Set<string>()
   // With 'auto': the last Telegram language of each allowed chat, kept in storage (chatLanguages).
   private readonly chatLanguages = new Map<string, ReplyLanguage>()
-  private automationSnapshot: Promise<AutomationSnapshot | null> | null = null
   private readonly blockedLoggedAt = new Map<string, number>()
   // Groups this run already left because groups are off; a message there does not leave again.
   private readonly leftGroups = new Set<string>()
@@ -1380,12 +1367,20 @@ export class BridgeRuntime {
     // Telegram refused this person's or group's own menu while it knew no chat with them; now it does.
     if (this.unsetScopeIds.has(fromId) || this.unsetScopeIds.has(tgChatId)) this.commandsRegistered = false
     // Each command is checked in handleSlashCommand; anything else is a message and needs 'chat'.
-    const isCommand = !image && !unsupportedImage && !voice && !file && text.startsWith('/')
+    // A forwarded "/new" is someone else's words, never a command.
+    const isCommand = !image && !unsupportedImage && !voice && !file && !msg.forward_origin && text.startsWith('/')
     if (!isCommand && !(await this.mayChat(msg))) return null
     // Learning mode sends nothing now: the line waits in the group's file for the next batch.
     if (group && this.learnsInGroups()) {
       const media = image || unsupportedImage ? '[image]' : voice ? '[voice message]' : file ? `[file: ${file.file_name ?? 'unnamed'}]` : ''
-      await this.appendLearningLine(msg, update.update_id, [media, text].filter(Boolean).join(' '))
+      // What a line replies to or forwards, in short: the batch is read for context only.
+      const context = telegramMessageContext(msg, this.botUserId)
+      const pointer = !context
+        ? ''
+        : context.forwarded || !context.text
+          ? `[${context.label}]`
+          : `[${context.label}: "${clipQuoted(context.text.replace(/\s+/g, ' '), 200)}"]`
+      await this.appendLearningLine(msg, update.update_id, [pointer, media, text].filter(Boolean).join(' '))
       return null
     }
     const done = this.enqueueChatWork(tgChatId, async () => {
@@ -2097,7 +2092,7 @@ export class BridgeRuntime {
     if (!username) return null
     const learning = this.learnsInGroups()
     const raw = (msg.text ?? msg.caption ?? '').trim()
-    if (!hasMedia && raw.startsWith('/')) {
+    if (!hasMedia && !msg.forward_origin && raw.startsWith('/')) {
       // A command always answers, so learning mode runs none.
       if (learning) return null
       const rawCmd = raw.split(/\s+/)[0]
@@ -2138,7 +2133,7 @@ export class BridgeRuntime {
     const fromId = msg.from ? String(msg.from.id) : tgChatId
     const senderLabel = formatSenderLabel(msg)
 
-    if (!image && !file && !fromVoice && text.startsWith('/')) {
+    if (!image && !file && !fromVoice && !msg.forward_origin && text.startsWith('/')) {
       const handled = await this.handleSlashCommand(token, msg, text)
       if (handled) return
     }
@@ -2170,6 +2165,11 @@ export class BridgeRuntime {
       this.activeTelegramOrcaChats.add(binding.orcaChatId)
     }
 
+    // What the message replies to or forwards. A forward's own text is the forwarded content: it
+    // goes in the quoted block, never as the user's words.
+    const context = telegramMessageContext(msg, this.botUserId)
+    const quoted = context?.forwarded ? { ...context, text: clipQuoted(text) || context.text } : (context ?? undefined)
+
     let boundOrcaChatId = binding.orcaChatId
     const stats: DispatchStats = { startedAt: Date.now(), polls: 0 }
     const imagePaths = [...savedImagePaths]
@@ -2192,7 +2192,8 @@ export class BridgeRuntime {
         boundChatId: binding.orcaChatId,
         tgChatId,
         senderLabel,
-        userText: text,
+        userText: context?.forwarded ? '' : text,
+        quoted,
         imagePaths,
         files,
         unaddressedGroupReply: unaddressed ? this.config.groupReply : undefined,
@@ -3679,8 +3680,6 @@ export class BridgeRuntime {
     if (boundList.length === 0) return
 
     this.outboundSyncRunning = true
-    // Automation runs are read at most once per sync cycle, shared by every bound chat.
-    this.automationSnapshot = null
     try {
       await this.manager.refreshBots()
       const byBot = new Map<string, ChatBinding[]>()
@@ -3736,43 +3735,6 @@ export class BridgeRuntime {
       }
     } finally {
       this.outboundSyncRunning = false
-    }
-  }
-
-  /**
-   * The prompts of automations that ran in this Orca chat within a day. A scheduled run in a reused
-   * chat reaches it as the automation's prompt with no marker (upstream
-   * automation-chat-session-reuse.ts), so a typed-looking message counts as a run only when its text
-   * is that prompt and that automation ran in this very chat. Empty when Orca cannot be read.
-   */
-  private async scheduledRunPrompts(orcaChatId: string): Promise<Set<string>> {
-    this.automationSnapshot ??= this.readAutomationSnapshot()
-    const snapshot = await this.automationSnapshot
-    if (!snapshot) return new Set()
-    const since = Date.now() - AUTOMATION_RUN_WINDOW_MS
-    const ranHere = new Set(
-      snapshot.runs
-        .filter((run) => run.chatSessionId === orcaChatId && run.startedAt !== null && run.startedAt >= since)
-        .map((run) => run.automationId)
-    )
-    return new Set(
-      snapshot.automations.flatMap((a) =>
-        ranHere.has(a.id) && a.prompt?.trim() ? [normalizePrompt(a.prompt)] : []
-      )
-    )
-  }
-
-  /** Orca's recent automation runs and automations, or null (logged) when they cannot be read. */
-  private async readAutomationSnapshot(): Promise<AutomationSnapshot | null> {
-    try {
-      const [runs, automations] = await Promise.all([
-        this.deps.orcaCli.listAutomationRuns(AUTOMATION_RUNS_LIMIT),
-        this.deps.orcaCli.listAutomations()
-      ])
-      return { runs, automations }
-    } catch (err) {
-      await this.appendLog('warn', 'sync', 'Could not read Orca automation runs', describeError(err))
-      return null
     }
   }
 
@@ -3838,68 +3800,43 @@ export class BridgeRuntime {
       return
     }
 
-    let readyItems: OrcaMessageItem[] = unsynced
-    if (isWorking) {
-      // While the bot is still generating, only flush up to the last user prompt;
-      // wait for completion before forwarding assistant messages.
-      let lastUserIdx = -1
-      for (let i = unsynced.length - 1; i >= 0; i--) {
-        if (unsynced[i].role === 'user') {
-          lastUserIdx = i
-          break
-        }
+    // A turn is the messages after a user message. Only a finished turn is sent: one followed by a
+    // newer user message, or the last one once Orca says the chat is done. With no state, the last
+    // turn counts as done when two reads in a row show it unchanged.
+    let lastUserIdx = -1
+    for (let i = unsynced.length - 1; i >= 0; i--) {
+      if (unsynced[i].role === 'user') {
+        lastUserIdx = i
+        break
       }
-      if (lastUserIdx < 0) {
-        this.syncCursors[orcaChatId] = {
-          tailHashes: existing.tailHashes,
-          pendingWorking: true
-        }
-        await this.saveSyncCursors()
-        return
+    }
+    const openTurn = unsynced.slice(lastUserIdx + 1)
+    const openTurnHash = openTurn.length > 0 ? computeTailHashes(openTurn).join(',') : undefined
+    const openTurnDone =
+      session.state === 'done' ||
+      (!isWorking && openTurnHash !== undefined && existing.openTurnHash === openTurnHash)
+    const readyItems: OrcaMessageItem[] =
+      openTurn.length === 0 || openTurnDone ? unsynced : unsynced.slice(0, lastUserIdx + 1)
+    if (readyItems.length === 0) {
+      this.syncCursors[orcaChatId] = {
+        tailHashes: existing.tailHashes,
+        pendingWorking: true,
+        ...(openTurnHash ? { openTurnHash } : {})
       }
-      readyItems = unsynced.slice(0, lastUserIdx + 1)
+      await this.saveSyncCursors()
+      return
     }
 
-    if (readyItems.length === 0) return
-
-    let forwardedUserCount = 0
     let forwardedAssistantCount = 0
-    // Built once per chat, only when a message may be a scheduled run.
-    let scheduledPrompts: Set<string> | undefined
-
-    // Group consecutive assistant messages so multi-step tool turns arrive as one clean reply.
+    // User messages never go to Telegram: Orca's chat does not say who wrote one, and automation
+    // runs, events, mail and background-task notices all arrive as user messages (issue #29).
+    // Of each turn only the bot's final message goes, as in a direct reply; NO_REPLY sends nothing.
     for (let i = 0; i < readyItems.length; i++) {
-      const item = readyItems[i]
-      if (item.role === 'user') {
-        // Orca's own automation runs (reminders, deadlines, events, scheduled runs) and mail from
-        // other agents are not something the owner typed.
-        const typedInOrca =
-          !isTelegramOriginatedUserMessage(item.text) &&
-          !isOrcaAutomationRunMessage(item.text) &&
-          !isOrcaOrchestrationMailMessage(item.text) &&
-          !(scheduledPrompts ??= await this.scheduledRunPrompts(orcaChatId)).has(normalizePrompt(item.text))
-        if (typedInOrca) {
-          const userPayload = `${this.i18n.orcaUserMessageHeader(binding.botName)}\n\n${item.text}`
-          const chunks = splitTelegramMessage(userPayload, 3500)
-          for (const chunk of chunks) {
-            await this.safeSendTelegram(token, binding.tgChatId, chunk, undefined, true)
-          }
-          forwardedUserCount++
-        }
-        continue
-      }
-
-      const assistantParts = [item.text]
-      while (i + 1 < readyItems.length && readyItems[i + 1].role === 'assistant') {
-        i++
-        assistantParts.push(readyItems[i].text)
-      }
-      // NO_REPLY parts say nothing, as in Orca's own chat.
-      const shown = assistantParts
-        .map((part) => withoutQuietMarker(part))
-        .filter((part): part is string => part !== null)
-      if (shown.length === 0) continue
-      await this.sendFormattedReplyToTelegram(token, binding.tgChatId, shown.join('\n\n'))
+      if (readyItems[i].role === 'user') continue
+      while (i + 1 < readyItems.length && readyItems[i + 1].role === 'assistant') i++
+      const shown = withoutQuietMarker(readyItems[i].text)
+      if (shown === null) continue
+      await this.sendFormattedReplyToTelegram(token, binding.tgChatId, shown)
       forwardedAssistantCount++
     }
 
@@ -3910,15 +3847,16 @@ export class BridgeRuntime {
     this.syncCursors[orcaChatId] = {
       tailHashes: computeTailHashes(syncedPrefix),
       ...(stillPending ? {} : { lastActivityAt }),
-      pendingWorking: stillPending
+      pendingWorking: stillPending,
+      ...(unconsumedCount > 0 && openTurnHash ? { openTurnHash } : {})
     }
     await this.saveSyncCursors()
 
-    if (forwardedUserCount > 0 || forwardedAssistantCount > 0) {
+    if (forwardedAssistantCount > 0) {
       await this.appendLog(
         'info',
         'sync',
-        `[Orca -> TG ${binding.tgChatId}] Synced ${forwardedUserCount} user + ${forwardedAssistantCount} assistant message(s) from ${binding.botName}.`
+        `[Orca -> TG ${binding.tgChatId}] Synced ${forwardedAssistantCount} bot answer(s) from ${binding.botName}.`
       )
       await this.appendLog(
         'debug',

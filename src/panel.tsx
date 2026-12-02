@@ -1480,7 +1480,7 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
             </Stack>
           )}
           <Switch
-            label="Sync Orca-side messages to Telegram"
+            label="Sync the bot's Orca-side answers to Telegram"
             checked={read(syncOrcaOutboundDraft)}
             onChange={(v) => edit(syncOrcaOutboundDraft, v)}
           />

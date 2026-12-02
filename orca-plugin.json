@@ -115,7 +115,7 @@
       {
         "key": "syncOrcaOutbound",
         "title": "Sync Orca Messages to Telegram",
-        "description": "Legacy (read once to create Bridge 1; edit bridges in the Telegram panel). Forward messages sent in Orca and bot replies from bound chats back to Telegram.",
+        "description": "Legacy (read once to create Bridge 1; edit bridges in the Telegram panel). Send the final answers the bot gives in bound Orca chats to Telegram.",
         "type": "boolean",
         "default": false
       },
