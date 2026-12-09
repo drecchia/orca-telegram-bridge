@@ -42,6 +42,11 @@ export type TelegramDocument = {
   file_size?: number
 }
 
+export type TelegramChatMember = {
+  status: string
+  user: TelegramUser
+}
+
 export type TelegramFile = {
   file_id: string
   file_unique_id: string
@@ -273,6 +278,13 @@ export interface TelegramClient {
   // A person's or group's current name; fails (400/403) for a person who never opened the bot or a
   // group the bot is not in.
   getChat(token: string, chatId: number | string, options?: TelegramRequestOptions): Promise<TelegramChat>
+  // A person's membership in a group; `status` is 'creator' or 'administrator' for a group admin.
+  getChatMember(
+    token: string,
+    chatId: number | string,
+    userId: number,
+    options?: TelegramRequestOptions
+  ): Promise<TelegramChatMember>
   // Replaces the text of a message the bot sent; its buttons are dropped.
   editMessageText(
     token: string,
@@ -895,6 +907,14 @@ export function createTelegramClient(): TelegramClient {
     },
     getChat(token, chatId, options) {
       return callTelegramApi<TelegramChat>(token, 'getChat', { chat_id: chatId }, options)
+    },
+    getChatMember(token, chatId, userId, options) {
+      return callTelegramApi<TelegramChatMember>(
+        token,
+        'getChatMember',
+        { chat_id: chatId, user_id: userId },
+        options
+      )
     },
     editMessageText(token, params, options) {
       return callTelegramApi<TelegramMessage>(

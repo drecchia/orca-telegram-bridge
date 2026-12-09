@@ -27,3 +27,6 @@
 5. [x] Groups follow the same addressing rules as images.
 6. [x] `Project: Telegram: roadmap` is not renamed; `your owner's agent: Telegram: hi` and `Telegram: hi` are.
 7. [x] test (263), check, validate pass; tsc no new error.
+
+## Addendum: an admin's attachment in a group reply
+**Behavior:** in a group, when the current message has no attachment of its own, `@mentions` the bot and replies to a message with a document, photo, voice or audio, and the replied-to message's sender (`from`) is a group `creator` or `administrator` (Bot API `getChatMember`), that attachment is downloaded and handled as if it were the current message's own (same 20 MB limit, same transcription for voice/audio). Falls back to the existing text/label context for: a non-admin, a failed lookup, an anonymous admin (no `from`), a forward, the bot's own message, a file over 20 MB, or no mention. Private chats and learning mode never trigger it. Admin lookups are cached 5 minutes per chat and user (failures are not cached); [Try again] reuses the saved download and does not ask Telegram again.
