@@ -6244,3 +6244,93 @@ test("[Try again] after a failed send does not download the admin's file again",
     assert.equal(lookups(), 1)
   })
 })
+
+test('a bare @mention replying to an admin attachment works; one that does not qualify is ignored', async () => {
+  await withAccess(String(GROUP_ID), async (controller, deps) => {
+    makeAdmin(deps, 'administrator')
+    await controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot', repliedTo({ document: REPORT_PDF })))
+    assert.equal(deps.sentToBots.length, 1)
+    assert.equal(lastFileLine(deps).name, 'report.pdf')
+    assert.equal(lastBodyLine(deps), 'Please open the attached file(s) above and respond.')
+
+    makeAdmin(deps, 'member')
+    // Another sender, so the cached admin answer does not apply.
+    await controller.handleIncomingUpdate(
+      groupUpdate(2, 555, '@demo_orca_bot', repliedTo({ document: REPORT_PDF }, { id: 9, is_bot: false, first_name: 'Guest' }))
+    )
+    assert.equal(deps.sentToBots.length, 1)
+  })
+})
+
+test('an over-20 MB image document from an admin falls back to the label without a lookup', async () => {
+  await withAccess(String(GROUP_ID), async (controller, deps) => {
+    const lookups = makeAdmin(deps, 'administrator')
+    const png: TelegramDocument = { file_id: 'big-png', file_unique_id: 'b1', file_name: 'a.png', mime_type: 'image/png', file_size: 30 * 1024 * 1024 }
+    await controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot look', repliedTo({ document: png })))
+    assert.equal(lookups(), 0)
+    assert.equal(deps.sentToBots.length, 1)
+    assert.ok(!deps.sentToBots[0].body.includes('Attached Telegram image'))
+  })
+})
+
+test('the same user is checked per group: an admin in one group is not one in another', async () => {
+  await withAccess(`${GROUP_ID}, -100777`, async (controller, deps) => {
+    const asked: (number | string)[] = []
+    deps.telegram.getChatMember = async (_t, chatId, userId) => {
+      asked.push(chatId)
+      return { status: chatId === GROUP_ID ? 'administrator' : 'member', user: { id: userId, is_bot: false, first_name: 'A' } }
+    }
+    const other = (n: number) => {
+      const u = groupUpdate(n, 555, '@demo_orca_bot x', repliedTo({ document: REPORT_PDF }))
+      u.message!.chat = { id: -100777, type: 'supergroup', title: 'Other' }
+      return u
+    }
+    await controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot x', repliedTo({ document: REPORT_PDF })))
+    assert.ok(deps.sentToBots[0].body.includes(FILES_HEADER))
+    await controller.handleIncomingUpdate(other(2))
+    assert.ok(!deps.sentToBots[1].body.includes(FILES_HEADER))
+    assert.deepEqual(asked, [GROUP_ID, -100777])
+  })
+})
+
+test('a private chat reply never looks up admins or attaches the replied-to file', async () => {
+  await withAccess('777888', async (controller, deps) => {
+    const lookups = makeAdmin(deps, 'administrator')
+    const update = textUpdate(1, 777888, '@demo_orca_bot look')
+    update.message!.reply_to_message = {
+      message_id: 50,
+      from: { id: ADMIN_ID, is_bot: false, first_name: 'Admin' },
+      chat: { id: 777888, type: 'private' },
+      date: 999,
+      document: REPORT_PDF
+    }
+    await controller.handleIncomingUpdate(update)
+    assert.equal(lookups(), 0)
+    assert.ok(!deps.sentToBots[0].body.includes(FILES_HEADER))
+  })
+})
+
+test("a mention replying to an admin's voice message is transcribed", async () => {
+  const voice = { file_id: 'v1', file_unique_id: 'v1', duration: 3, file_size: 4000, mime_type: 'audio/ogg' }
+  const host = bridgesHost([
+    { id: 'b-voice002', token: REAL_TOKEN, voiceKey: VOICE_KEY, config: { ...VOICE_ON, allowGroups: true, allowedUserIds: String(GROUP_ID) } }
+  ])
+  const deps = makeMockDeps()
+  const calls: TranscribeParams[] = []
+  const { controller, worker } = await mountBridge(host, deps, {
+    transcribe: async (p) => {
+      calls.push(p)
+      return 'turn on the lights'
+    }
+  })
+  try {
+    await controller.testConnection()
+    makeAdmin(deps, 'creator')
+    await controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot', repliedTo({ voice })))
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].fileName, 'voice.ogg')
+    assert.equal(lastBodyLine(deps), '[Voice message, transcribed] turn on the lights')
+  } finally {
+    await worker.deactivate()
+  }
+})

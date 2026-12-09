@@ -1332,7 +1332,15 @@ export class BridgeRuntime {
       )
       return null
     }
-    if (!text && !image && !unsupportedImage && !voice && !file) return null
+    // A bare '@bot' replying to an attachment has no words; its media may still come from the reply.
+    const repliesToMedia = Boolean(
+      group?.addressed &&
+        (msg.reply_to_message?.photo?.length ||
+          msg.reply_to_message?.document ||
+          msg.reply_to_message?.voice ||
+          msg.reply_to_message?.audio)
+    )
+    if (!text && !image && !unsupportedImage && !voice && !file && !repliesToMedia) return null
 
     const fromId = msg.from ? String(msg.from.id) : tgChatId
 
@@ -1398,6 +1406,8 @@ export class BridgeRuntime {
         file = replied.file
       }
     }
+    // A bare '@bot' reply whose attachment did not qualify has nothing to send.
+    if (!text && !image && !unsupportedImage && !voice && !file) return null
     const done = this.enqueueChatWork(tgChatId, async () => {
       try {
         if (unsupportedImage) {
@@ -2141,7 +2151,7 @@ export class BridgeRuntime {
     const unsupported = !image && Boolean(reply.document?.mime_type?.toLowerCase().startsWith('image/'))
     const file = !image && !unsupported ? (reply.document ?? null) : null
     if (!image && !voice && !file) return null
-    if (((voice ?? file)?.file_size ?? 0) > MAX_TELEGRAM_DOWNLOAD_BYTES) return null
+    if (((voice ?? reply.document)?.file_size ?? 0) > MAX_TELEGRAM_DOWNLOAD_BYTES) return null
     if (!(await this.isGroupAdmin(msg.chat.id, reply.from.id))) return null
     return { image, voice, file }
   }
