@@ -1390,7 +1390,12 @@ export class BridgeRuntime {
     if (inGroup) {
       // A mention, command or reply to the bot on any item addresses the whole album.
       const addressed = groups.findIndex((g) => g?.addressed)
-      leadIdx = addressed >= 0 ? addressed : groups.findIndex((g) => g !== null)
+      if (addressed >= 0) leadIdx = addressed
+      else {
+        // Read quietly ('all' mode): the caption may be on any item.
+        const worded = groups.findIndex((g) => Boolean(g?.text))
+        leadIdx = worded >= 0 ? worded : groups.findIndex((g) => g !== null)
+      }
     } else {
       const captioned = entries.findIndex((e) => (e.msg.text ?? e.msg.caption ?? '').trim())
       leadIdx = captioned >= 0 ? captioned : 0
@@ -1581,6 +1586,10 @@ export class BridgeRuntime {
     msg: TelegramMessage,
     signal: AbortSignal | undefined
   ): { done: Promise<void> } {
+    if (signal?.aborted || this.disposed) {
+      void this.appendLog('info', 'bridge', `Dropped message ${msg.message_id} in chat ${msg.chat.id}: the bridge is stopping, so its album is not held.`)
+      return { done: Promise.resolve() }
+    }
     const key = `${msg.chat.id}:${msg.media_group_id}`
     let held = this.heldAlbums.get(key)
     if (!held) {
@@ -2332,10 +2341,8 @@ export class BridgeRuntime {
     if (!reply.from) return { reason: 'the replied-to message was sent anonymously' }
     if (reply.from.is_bot || reply.from.id === this.botUserId) return { reason: 'the replied-to message is from a bot' }
     if (!hasMedia(reply)) return { reason: 'the replied-to message has no attachment' }
-    const image = extractIncomingImage(reply)
+    const { image, unsupportedImage: unsupported, file } = attachmentOf(reply)
     const voice = reply.voice ?? reply.audio ?? null
-    const unsupported = !image && Boolean(reply.document?.mime_type?.toLowerCase().startsWith('image/'))
-    const file = !image && !unsupported ? (reply.document ?? null) : null
     if (((voice ?? reply.document)?.file_size ?? 0) > MAX_TELEGRAM_DOWNLOAD_BYTES) {
       return { reason: 'the replied-to file is over the 20 MB a Telegram bot can download', tooLarge: true }
     }
@@ -3911,8 +3918,9 @@ export class BridgeRuntime {
     const loops = [this.pollLoopPromise, this.outboundLoopPromise, this.learnLoopPromise]
     this.pollAbort?.abort()
     this.pollAbort = null
-    this.dropHeldAlbums()
     await Promise.all(loops)
+    // After the loops: an update they were still accepting could otherwise hold an album behind this.
+    this.dropHeldAlbums()
     // Replies still running in chat queues got the aborted poll signal; wait for them to settle.
     await Promise.all(this.chatQueues.values())
   }

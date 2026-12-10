@@ -3553,6 +3553,7 @@ async function withGroupBridge(
     telegram: deps.telegram,
     orcaCli: deps.orcaCli,
     pollIntervalMs: 1,
+    albumWindowMs: 20,
     logFlushMs: 0,
     learnDir
   })
@@ -6661,5 +6662,104 @@ test('[Try again] after a failed send of an album does not download its files ag
     assert.equal(deps.sentToBots.length, 1)
     assert.deepEqual(fileLines(deps), ['one.pdf', 'two.pdf'])
     assert.equal(downloads, 2)
+  })
+})
+
+function photoItem(updateId: number, chatId: number, userId: number, group: string, fileId: string, caption?: string): TelegramUpdate {
+  const u = albumItem(updateId, chatId, userId, group, { file_id: 'x' }, caption)
+  delete u.message!.document
+  u.message!.photo = [{ file_id: fileId, file_unique_id: `u_${fileId}`, width: 800, height: 600, file_size: 5000 }]
+  return u
+}
+
+const heldWindow = () => pause(80)
+
+test('a photo album, and a mixed photo and file album, are one turn with every item', async () => {
+  await withAccess('555', async (controller, deps) => {
+    await allHandled(controller, [
+      photoItem(1, 555, 555, 'P1', 'ph1', 'look'),
+      photoItem(2, 555, 555, 'P1', 'ph2'),
+      albumItem(3, 555, 555, 'P1', { file_id: 'doc1' })
+    ])
+    assert.equal(deps.sentToBots.length, 1)
+    const body = deps.sentToBots[0].body
+    assert.match(body, /Attached Telegram image\(s\) saved locally/)
+    assert.equal(body.match(/\.jpg/g)?.length, 2)
+    assert.deepEqual(fileLines(deps), ['doc1.pdf'])
+    assert.equal(lastBodyLine(deps), 'look')
+    assert.equal(deps.sentMessages.length, 1)
+  })
+})
+
+test('an unsupported image inside an album is refused on its own and the rest go on', async () => {
+  await withAccess('555', async (controller, deps) => {
+    await allHandled(controller, [
+      albumItem(1, 555, 555, 'A1', { file_id: 'svg', file_name: 'a.svg', mime_type: 'image/svg+xml' }),
+      albumItem(2, 555, 555, 'A1', { file_id: 'two' })
+    ])
+    assert.equal(deps.sentToBots.length, 1)
+    assert.deepEqual(fileLines(deps), ['two.pdf'])
+    assert.equal(deps.sentMessages.filter((m) => m.text === t('en').unsupportedImage).length, 1)
+  })
+})
+
+test('album items that arrive out of order are listed in message id order', async () => {
+  await withAccess('555', async (controller, deps) => {
+    await allHandled(controller, [
+      albumItem(3, 555, 555, 'A1', { file_id: 'three' }),
+      albumItem(1, 555, 555, 'A1', { file_id: 'one' }),
+      albumItem(2, 555, 555, 'A1', { file_id: 'two' })
+    ])
+    assert.deepEqual(fileLines(deps), ['one.pdf', 'two.pdf', 'three.pdf'])
+  })
+})
+
+test('a tenth item sends the album at once, and an eleventh starts the next one', async () => {
+  await withAccess('555', async (controller, deps) => {
+    const items = Array.from({ length: 11 }, (_, i) => albumItem(i + 1, 555, 555, 'A1', { file_id: `f${i + 1}` }))
+    await allHandled(controller, items)
+    assert.equal(deps.sentToBots.length, 2)
+    assert.deepEqual(
+      deps.sentToBots.map((b) => b.body.split('\n').filter((l) => l.startsWith('- ')).length).sort((a, b) => a - b),
+      [1, 10]
+    )
+  })
+})
+
+test('the same album item delivered twice is held once, with a log line', async () => {
+  await withAccess('555', async (controller, deps, manager) => {
+    await manager.setDebugLogging(true)
+    const item = albumItem(1, 555, 555, 'A1', { file_id: 'one' })
+    await allHandled(controller, [item, albumItem(2, 555, 555, 'A1', { file_id: 'two' }), item])
+    assert.equal(deps.sentToBots.length, 1)
+    assert.deepEqual(fileLines(deps), ['one.pdf', 'two.pdf'])
+    assert.ok(manager.getState().logs.some((e) => e.message.includes('already held for its album')))
+  })
+})
+
+test("in 'all' mode an album with its caption on a later item reads that caption quietly", async () => {
+  await withGroupBridge({ allowGroups: true, groupMode: 'all', allowedUserIds: '4242' }, async (controller, deps) => {
+    await allHandled(controller, [
+      albumItem(1, GROUP_ID, 4242, 'A1', { file_id: 'one' }),
+      albumItem(2, GROUP_ID, 4242, 'A1', { file_id: 'two' }, 'the quarterly numbers')
+    ])
+    assert.equal(deps.sentToBots.length, 1)
+    assert.deepEqual(fileLines(deps), ['one.pdf', 'two.pdf'])
+    assert.equal(lastBodyLine(deps), 'the quarterly numbers')
+  })
+})
+
+test('stopping the bridge drops a held album, and later items are not held', async () => {
+  await withAccess('555', async (controller, deps, manager) => {
+    const first = controller.handleIncomingUpdate(albumItem(1, 555, 555, 'A1', { file_id: 'one' }))
+    await pause(5)
+    await controller.dispose()
+    await within(first, 'the dropped album')
+    await controller.handleIncomingUpdate(albumItem(2, 555, 555, 'A2', { file_id: 'two' }))
+    await heldWindow()
+    assert.equal(deps.sentToBots.length, 0)
+    const logs = manager.getState().logs.map((e) => e.message)
+    assert.ok(logs.some((m) => m.startsWith('Dropped a held album of 1 message(s)')))
+    assert.ok(logs.some((m) => m.startsWith('Dropped message 302') && m.includes('not held')))
   })
 })
