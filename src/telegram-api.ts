@@ -96,6 +96,8 @@ export type TelegramMessage = {
   document?: TelegramDocument
   voice?: TelegramAudio
   audio?: TelegramAudio
+  // The items of one album (several photos or files sent together) share this id.
+  media_group_id?: string
 }
 
 export type TelegramTextQuote = {

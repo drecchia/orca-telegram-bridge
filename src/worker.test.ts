@@ -2621,7 +2621,8 @@ async function withAccess(
   const { manager, controller, worker } = await mountController(host, {
     telegram: deps.telegram,
     orcaCli: deps.orcaCli,
-    pollIntervalMs: 1
+    pollIntervalMs: 1,
+    albumWindowMs: 20
   })
   try {
     await controller.testConnection()
@@ -6468,5 +6469,197 @@ test('a bare @mention whose replied-to attachment does not qualify logs why at d
         .getState()
         .logs.some((e) => e.level === 'info' && /^Replied-to attachment of message 102 .* stays a label: .*over the 20 MB/.test(e.message))
     )
+  })
+})
+
+// An album: several documents sent together arrive as separate updates sharing a media_group_id; the
+// caption (and with it a mention) is only on the item the sender typed it on.
+function albumItem(
+  updateId: number,
+  chatId: number,
+  userId: number,
+  group: string,
+  doc: Partial<TelegramDocument> & { file_id: string },
+  caption?: string
+): TelegramUpdate {
+  return {
+    update_id: updateId,
+    message: {
+      message_id: 300 + updateId,
+      from: { id: userId, is_bot: false, first_name: 'Member' },
+      chat: chatId === userId ? { id: chatId, type: 'private' } : { id: chatId, type: 'supergroup', title: 'Team' },
+      date: 1000,
+      media_group_id: group,
+      ...(caption ? { caption } : {}),
+      document: {
+        file_unique_id: `u_${doc.file_id}`,
+        file_name: `${doc.file_id}.pdf`,
+        mime_type: 'application/pdf',
+        file_size: 100,
+        ...doc
+      }
+    }
+  }
+}
+
+// Every "- <path> (<name>)" line of the last body the Orca bot received.
+function fileLines(deps: ReturnType<typeof makeMockDeps>): string[] {
+  const lines = deps.sentToBots.at(-1)?.body.split('\n') ?? []
+  const header = lines.indexOf(FILES_HEADER)
+  if (header < 0) return []
+  const out: string[] = []
+  for (const line of lines.slice(header + 1)) {
+    const m = /^- .+ \((.+)\)$/.exec(line)
+    if (!m) break
+    out.push(m[1])
+  }
+  return out
+}
+
+// The album's items are sent without waiting for one another, as the poll loop does.
+const allHandled = (controller: BridgeRuntime, updates: TelegramUpdate[]) =>
+  within(Promise.all(updates.map((u) => controller.handleIncomingUpdate(u))), 'the album')
+
+test('an album of two PDFs in a private chat is one turn and one reply, with the caption of any item', async () => {
+  await withAccess('555', async (controller, deps) => {
+    await allHandled(controller, [
+      albumItem(1, 555, 555, 'A1', { file_id: 'one' }),
+      albumItem(2, 555, 555, 'A1', { file_id: 'two' }, 'compare these')
+    ])
+    assert.equal(deps.sentToBots.length, 1)
+    assert.deepEqual(fileLines(deps), ['one.pdf', 'two.pdf'])
+    assert.equal(lastBodyLine(deps), 'compare these')
+    assert.equal(deps.sentMessages.length, 1)
+  })
+})
+
+test('an album without a caption gets the default request once', async () => {
+  await withAccess('555', async (controller, deps) => {
+    await allHandled(controller, [
+      albumItem(1, 555, 555, 'A1', { file_id: 'one' }),
+      albumItem(2, 555, 555, 'A1', { file_id: 'two' })
+    ])
+    assert.equal(deps.sentToBots.length, 1)
+    assert.deepEqual(fileLines(deps), ['one.pdf', 'two.pdf'])
+    assert.equal(lastBodyLine(deps), 'Please open the attached file(s) above and respond.')
+  })
+})
+
+test('in a group an album is addressed when the mention is on its first item only', async () => {
+  await withAccess(`${GROUP_ID}, 555`, async (controller, deps) => {
+    await allHandled(controller, [
+      albumItem(1, GROUP_ID, 555, 'A1', { file_id: 'one' }, '@demo_orca_bot summarize both'),
+      albumItem(2, GROUP_ID, 555, 'A1', { file_id: 'two' })
+    ])
+    assert.equal(deps.sentToBots.length, 1)
+    assert.deepEqual(fileLines(deps), ['one.pdf', 'two.pdf'])
+    assert.equal(lastBodyLine(deps), 'summarize both')
+    assert.equal(deps.sentMessages.length, 1)
+  })
+})
+
+test('in a group an album is addressed when the mention is on a later item', async () => {
+  await withAccess(`${GROUP_ID}, 555`, async (controller, deps) => {
+    await allHandled(controller, [
+      albumItem(1, GROUP_ID, 555, 'A1', { file_id: 'one' }),
+      albumItem(2, GROUP_ID, 555, 'A1', { file_id: 'two' }, '@demo_orca_bot summarize both')
+    ])
+    assert.equal(deps.sentToBots.length, 1)
+    assert.deepEqual(fileLines(deps), ['one.pdf', 'two.pdf'])
+    assert.equal(lastBodyLine(deps), 'summarize both')
+  })
+})
+
+test('an album in a group with no mention on any item is ignored, with a log line for each item', async () => {
+  await withAccess(`${GROUP_ID}, 555`, async (controller, deps, manager) => {
+    await manager.setDebugLogging(true)
+    await allHandled(controller, [
+      albumItem(1, GROUP_ID, 555, 'A1', { file_id: 'one' }, 'look at these'),
+      albumItem(2, GROUP_ID, 555, 'A1', { file_id: 'two' })
+    ])
+    assert.equal(deps.sentToBots.length, 0)
+    assert.equal(deps.sentMessages.length, 0)
+    const ignored = manager.getState().logs.filter((e) => e.message.startsWith('Ignored message') && e.message.includes('not a command'))
+    assert.equal(ignored.length, 2)
+  })
+})
+
+test('an oversized item of an album is refused on its own and the rest go on as one turn', async () => {
+  await withAccess('555', async (controller, deps, manager) => {
+    await allHandled(controller, [
+      albumItem(1, 555, 555, 'A1', { file_id: 'one' }, 'read them'),
+      albumItem(2, 555, 555, 'A1', { file_id: 'huge', file_size: 21 * 1024 * 1024 }),
+      albumItem(3, 555, 555, 'A1', { file_id: 'three' })
+    ])
+    assert.equal(deps.sentToBots.length, 1)
+    assert.deepEqual(fileLines(deps), ['one.pdf', 'three.pdf'])
+    const refusals = deps.sentMessages.filter((m) => m.text === t('en').fileTooLarge)
+    assert.equal(refusals.length, 1)
+    assert.equal(refusals[0].replyToMessageId, 302)
+    assert.ok(manager.getState().logs.some((e) => e.message.includes('Refused document .pdf') && e.message.includes('message 302')))
+  })
+})
+
+test('an album of only oversized files starts no turn', async () => {
+  await withAccess('555', async (controller, deps) => {
+    await allHandled(controller, [
+      albumItem(1, 555, 555, 'A1', { file_id: 'big1', file_size: 30 * 1024 * 1024 }),
+      albumItem(2, 555, 555, 'A1', { file_id: 'big2', file_size: 30 * 1024 * 1024 })
+    ])
+    assert.equal(deps.sentToBots.length, 0)
+    assert.equal(deps.sentMessages.filter((m) => m.text === t('en').fileTooLarge).length, 2)
+  })
+})
+
+test('messages without a media_group_id are not held or merged', async () => {
+  await withAccess('555', async (controller, deps) => {
+    const plain = (id: number, fid: string): TelegramUpdate => {
+      const u = albumItem(id, 555, 555, 'x', { file_id: fid })
+      delete u.message!.media_group_id
+      return u
+    }
+    await controller.handleIncomingUpdate(plain(1, 'one'))
+    await controller.handleIncomingUpdate(plain(2, 'two'))
+    assert.equal(deps.sentToBots.length, 2)
+    assert.deepEqual(fileLines(deps), ['two.pdf'])
+    assert.equal(deps.sentMessages.length, 2)
+  })
+})
+
+test('two albums in the same chat are not merged', async () => {
+  await withAccess('555', async (controller, deps) => {
+    await allHandled(controller, [
+      albumItem(1, 555, 555, 'A1', { file_id: 'a1' }, 'first album'),
+      albumItem(2, 555, 555, 'B2', { file_id: 'b1' }, 'second album'),
+      albumItem(3, 555, 555, 'A1', { file_id: 'a2' }),
+      albumItem(4, 555, 555, 'B2', { file_id: 'b2' })
+    ])
+    assert.equal(deps.sentToBots.length, 2)
+    const bodies = deps.sentToBots.map((b) => b.body)
+    const first = bodies.find((b) => b.endsWith('first album'))!
+    const second = bodies.find((b) => b.endsWith('second album'))!
+    assert.ok(first.includes('a1.pdf') && first.includes('a2.pdf') && !first.includes('b1.pdf'))
+    assert.ok(second.includes('b1.pdf') && second.includes('b2.pdf') && !second.includes('a1.pdf'))
+  })
+})
+
+test('[Try again] after a failed send of an album does not download its files again', async () => {
+  await withAccess('555', async (controller, deps) => {
+    failFirstSend(deps)
+    let downloads = 0
+    const download = deps.telegram.downloadFile
+    deps.telegram.downloadFile = async (...args) => {
+      downloads++
+      return download(...args)
+    }
+    await allHandled(controller, [
+      albumItem(1, 555, 555, 'A1', { file_id: 'one' }, 'both'),
+      albumItem(2, 555, 555, 'A1', { file_id: 'two' })
+    ])
+    const retry = buttonsOf(deps.sentMessages.at(-1))[0].callback_data
+    await within(controller.handleIncomingUpdate(buttonUpdate(3, 555, 555, retry)), 'retry')
+    assert.equal(deps.sentToBots.length, 1)
+    assert.deepEqual(fileLines(deps), ['one.pdf', 'two.pdf'])
+    assert.equal(downloads, 2)
   })
 })

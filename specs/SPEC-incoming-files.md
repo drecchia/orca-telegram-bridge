@@ -38,3 +38,17 @@
 - **Bare `@bot` that does not qualify:** a bare mention whose replied-to attachment is not handed over (non-admin, failed lookup, forward, bot message, over 20 MB) sends nothing and logs the reason at `debug`.
 - **Strangers:** a bare `@bot` reply to an attachment now counts as addressed to the bot. A sender who is not on the allowlist therefore gets the rate-limited unauthorized notice, as for any other message addressed to the bot. Before this change, such a reply was ignored silently.
 - **Voice vs audio:** the transcription file name (`voice.ogg`) and the `audio/ogg` fallback mime type are chosen from the attachment actually sent (by `file_unique_id`), never from the replied-to message. A message's own audio that replies to a voice note keeps its own name.
+
+## Addendum: albums (several files or photos sent together)
+**Problem:** Telegram delivers the items of an album (several documents or photos picked and sent at once) as separate updates that share a `media_group_id`; only the first item carries the caption. Each used to be its own turn with its own reply, and in a group an item without the `@mention` was dropped silently (the default "answers when called" mode), so the Orca bot got one file and the others were lost.
+
+**Behavior:**
+1. **One turn, one reply.** Items with the same `media_group_id` in the same chat are held until no other item arrives for 1 second (`ALBUM_WINDOW_MS`; at most 10 items, Telegram's own limit, then the album goes at once). They are then handled as one message: one `Attached Telegram file(s)` / image block listing every file in the order of their message ids, one turn, one reply. The poll loop never waits for the hold.
+2. **Text.** The first non-empty caption is the user text; none gives the usual default request. The reply is sent to the message that carried it.
+3. **Groups.** The album is addressed to the bot when any item is (a mention or command in a caption, or a reply to the bot): an `@mention` on the first item no longer leaves the others behind. An album with no addressed item follows the usual rules (ignored, or read quietly in `all` mode), with a debug log line per item.
+4. **Refusals stay per item.** An item over 20 MB, or an image in an unsupported format, is refused with its own plain reply to that item (as for a single message); the other items go on as one turn. An album with nothing left sends no turn.
+5. **Retry.** [Try again] re-sends the whole album and does not download an item again that was already saved.
+6. **Not affected.** A message without a `media_group_id`, voice and audio messages, and two different albums in one chat (never merged, even when interleaved).
+7. **Bounds.** At most 50 albums are held at once (the oldest goes early). A held album is dropped, with an info log line, when polling stops: its updates were already past the offset.
+
+**Cost:** an album's reply starts about 1 second later than a single file's.
