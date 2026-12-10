@@ -323,10 +323,24 @@ function cutSpan(text: string, start: number, end: number): string {
   return /^[,.!?;:]/.test(after) ? before.slice(0, -1) + after : before + after
 }
 
+// How long a group admin lookup is trusted: a demoted admin keeps counting for up to this long.
+const ADMIN_CACHE_MS = 5 * 60 * 1000
+// At most this many `chat:user` admin answers are kept; the oldest go first.
+const ADMIN_CACHE_MAX = 1000
+
+// Whether a message carries an attachment the bridge can hand over: a photo, document, voice or audio.
+function hasMedia(msg: TelegramMessage): boolean {
+  return Boolean(msg.photo?.length || msg.document || msg.voice || msg.audio)
+}
+
+// A voice note (as opposed to an audio file) is Telegram's OGG/Opus recording, sent without a name.
+function isVoiceNote(msg: TelegramMessage, voice: TelegramAudio): boolean {
+  const id = voice.file_unique_id
+  return id === msg.voice?.file_unique_id || id === msg.reply_to_message?.voice?.file_unique_id
+}
+
 // Finds '@username' mentions of this bot: from the message entities when Telegram sent them,
 // else by plain text. Returns the text without those mentions.
-const ADMIN_CACHE_MS = 5 * 60 * 1000
-
 function stripBotMention(
   msg: TelegramMessage,
   username: string
@@ -1333,13 +1347,7 @@ export class BridgeRuntime {
       return null
     }
     // A bare '@bot' replying to an attachment has no words; its media may still come from the reply.
-    const repliesToMedia = Boolean(
-      group?.addressed &&
-        (msg.reply_to_message?.photo?.length ||
-          msg.reply_to_message?.document ||
-          msg.reply_to_message?.voice ||
-          msg.reply_to_message?.audio)
-    )
+    const repliesToMedia = Boolean(group?.addressed && msg.reply_to_message && hasMedia(msg.reply_to_message))
     if (!text && !image && !unsupportedImage && !voice && !file && !repliesToMedia) return null
 
     const fromId = msg.from ? String(msg.from.id) : tgChatId
@@ -1398,18 +1406,29 @@ export class BridgeRuntime {
       return null
     }
     // @bot in a reply to an admin's attachment: that attachment is handed over like the message's own.
-    if (group?.addressed && !image && !unsupportedImage && !voice && !file && !isCommand) {
-      const replied = await this.adminRepliedMedia(msg)
-      if (replied) {
-        image = replied.image
-        voice = replied.voice
-        file = replied.file
-      }
-    }
-    // A bare '@bot' reply whose attachment did not qualify has nothing to send.
-    if (!text && !image && !unsupportedImage && !voice && !file) return null
+    // The admin lookup runs in the chat's queue, so a slow Telegram answer never holds up other chats.
+    const checkReplied = repliesToMedia && !image && !unsupportedImage && !voice && !file && !isCommand
     const done = this.enqueueChatWork(tgChatId, async () => {
       try {
+        if (checkReplied) {
+          const replied = await this.adminRepliedMedia(msg)
+          if ('reason' in replied) {
+            // A file too big to download is worth the owner's notice; the other reasons are routine.
+            await this.appendLog(
+              replied.tooLarge ? 'info' : 'debug',
+              'bridge',
+              text
+                ? `Replied-to attachment of message ${msg.message_id} in group ${tgChatId} stays a label: ${replied.reason}.`
+                : `Ignored bare mention ${msg.message_id} in group ${tgChatId}: the replied-to attachment was not handed over (${replied.reason}).`
+            )
+            // A bare '@bot' reply whose attachment did not qualify has nothing to send.
+            if (!text) return
+          } else {
+            image = replied.image
+            voice = replied.voice
+            file = replied.file
+          }
+        }
         if (unsupportedImage) {
           if (unaddressed) {
             await this.appendLog(
@@ -1451,11 +1470,13 @@ export class BridgeRuntime {
       } catch (err) {
         // Everything after the Orca bot got the message is answered inside processAuthorizedMessage,
         // so what lands here never reached it and may be sent again.
+        // The attachment as sent, possibly the admin's replied-to one swapped in above.
+        const [sentImage, sentVoice, sentFile] = [image, voice, file]
         const rerun = unsupportedImage || fileTooLarge
           ? undefined
-          : voice
-          ? (s: AbortSignal | undefined) => this.processVoiceMessage(msg, voice, text, s, update.update_id)
-          : (s: AbortSignal | undefined) => this.processAuthorizedMessage(msg, text, image, file, s, update.update_id)
+          : sentVoice
+          ? (s: AbortSignal | undefined) => this.processVoiceMessage(msg, sentVoice, text, s, update.update_id)
+          : (s: AbortSignal | undefined) => this.processAuthorizedMessage(msg, text, sentImage, sentFile, s, update.update_id)
         await this.messageFailed(err, msg, update.update_id, unaddressed, rerun)
       }
     })
@@ -2136,23 +2157,33 @@ export class BridgeRuntime {
   }
 
   // The attachment of the message a group @mention replies to, when its sender is a group admin.
-  // Null (so the reply stays a text or label context) for anything else: the bot's own message,
-  // an anonymous admin, a forward, no attachment, over 20 MB, or a failed membership lookup.
+  // Otherwise the reason it stays a text or label context: the bot's own message, an anonymous admin,
+  // a forward, no attachment, over 20 MB, or not an admin (or a failed membership lookup).
   private async adminRepliedMedia(
     msg: TelegramMessage
-  ): Promise<{ image: IncomingTelegramImage | null; voice: TelegramAudio | null; file: TelegramDocument | null } | null> {
+  ): Promise<
+    | { image: IncomingTelegramImage | null; voice: TelegramAudio | null; file: TelegramDocument | null }
+    | { reason: string; tooLarge?: boolean }
+  > {
     const reply = msg.reply_to_message
     const username = this.botUsername
-    if (!reply || !username || reply.forum_topic_created || reply.forward_origin) return null
-    if (!reply.from || reply.from.is_bot || reply.from.id === this.botUserId) return null
-    if (!stripBotMention(msg, username).mentioned) return null
+    if (!reply || !username || !stripBotMention(msg, username).mentioned) return { reason: 'no mention of the bot' }
+    if (reply.forum_topic_created) return { reason: 'it replies to a topic, not a message' }
+    if (reply.forward_origin) return { reason: 'the replied-to message is a forward' }
+    if (!reply.from) return { reason: 'the replied-to message was sent anonymously' }
+    if (reply.from.is_bot || reply.from.id === this.botUserId) return { reason: 'the replied-to message is from a bot' }
+    if (!hasMedia(reply)) return { reason: 'the replied-to message has no attachment' }
     const image = extractIncomingImage(reply)
     const voice = reply.voice ?? reply.audio ?? null
     const unsupported = !image && Boolean(reply.document?.mime_type?.toLowerCase().startsWith('image/'))
     const file = !image && !unsupported ? (reply.document ?? null) : null
-    if (!image && !voice && !file) return null
-    if (((voice ?? reply.document)?.file_size ?? 0) > MAX_TELEGRAM_DOWNLOAD_BYTES) return null
-    if (!(await this.isGroupAdmin(msg.chat.id, reply.from.id))) return null
+    if (((voice ?? reply.document)?.file_size ?? 0) > MAX_TELEGRAM_DOWNLOAD_BYTES) {
+      return { reason: 'the replied-to file is over the 20 MB a Telegram bot can download', tooLarge: true }
+    }
+    if (!image && !voice && !file) return { reason: 'the replied-to image is in a format the bridge cannot send' }
+    if (!(await this.isGroupAdmin(msg.chat.id, reply.from.id))) {
+      return { reason: `its sender ${reply.from.id} is not a group admin, or the lookup failed` }
+    }
     return { image, voice, file }
   }
 
@@ -2160,6 +2191,7 @@ export class BridgeRuntime {
     const key = `${chatId}:${userId}`
     const cached = this.adminCache.get(key)
     if (cached && cached.expiresAt > Date.now()) return cached.admin
+    if (cached) this.adminCache.delete(key)
     const token = await this.readToken()
     if (!token) return false
     try {
@@ -2168,13 +2200,27 @@ export class BridgeRuntime {
         timeoutMs: 8000
       })
       const admin = member.status === 'creator' || member.status === 'administrator'
-      this.adminCache.set(key, { admin, expiresAt: Date.now() + ADMIN_CACHE_MS })
+      this.rememberAdmin(key, admin)
       return admin
     } catch (err) {
       // Not cached: the next mention asks again. The reply falls back to its label.
       await this.appendLog('debug', 'bridge', `Admin check for ${userId} in group ${chatId} failed`, describeError(err))
       return false
     }
+  }
+
+  // Keeps an admin answer, first dropping expired ones and then the oldest while the cache is full.
+  private rememberAdmin(key: string, admin: boolean): void {
+    const now = Date.now()
+    if (this.adminCache.size >= ADMIN_CACHE_MAX) {
+      for (const [k, v] of this.adminCache) if (v.expiresAt <= now) this.adminCache.delete(k)
+    }
+    while (this.adminCache.size >= ADMIN_CACHE_MAX) {
+      const oldest = this.adminCache.keys().next().value
+      if (oldest === undefined) break
+      this.adminCache.delete(oldest)
+    }
+    this.adminCache.set(key, { admin, expiresAt: now + ADMIN_CACHE_MS })
   }
 
   private async processAuthorizedMessage(
@@ -2433,7 +2479,8 @@ export class BridgeRuntime {
         })
         bytes = audio.length
         // The providers tell the format by the file name's extension.
-        const fileName = (msg.voice ?? msg.reply_to_message?.voice)
+        const voiceNote = isVoiceNote(msg, voice)
+        const fileName = voiceNote
           ? 'voice.ogg'
           : voice.file_name || `audio${path.extname(fileMeta.file_path) || '.ogg'}`
         transcript = (
@@ -2443,7 +2490,7 @@ export class BridgeRuntime {
             apiKey,
             audio,
             fileName,
-            mimeType: voice.mime_type || (msg.voice ?? msg.reply_to_message?.voice ? 'audio/ogg' : 'application/octet-stream'),
+            mimeType: voice.mime_type || (voiceNote ? 'audio/ogg' : 'application/octet-stream'),
             proxyUrl: this.config.proxyUrl,
             timeoutMs: TRANSCRIBE_TIMEOUT_MS,
             signal
