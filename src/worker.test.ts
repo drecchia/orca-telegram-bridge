@@ -81,6 +81,7 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
   const deletedMessages: { chatId: number | string; messageId: number }[] = []
   // Every getChat id, in order.
   const chatLookups: (number | string)[] = []
+  const memberLookups: { chatId: number | string; userId: number }[] = []
 
   let chats: OrcaChatSummary[] = [
     {
@@ -200,6 +201,11 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
     async getChat(_token, chatId) {
       chatLookups.push(chatId)
       throw new TelegramApiError('Bad Request: chat not found', 400)
+    },
+    // Everyone is a plain member unless a test says otherwise.
+    async getChatMember(_token, chatId, userId) {
+      memberLookups.push({ chatId, userId })
+      return { status: 'member', user: { id: userId, is_bot: false, first_name: 'Member' } }
     },
     async editMessageText(_token, params) {
       outbox.push(`edit:${params.messageId}:${params.text}`)
@@ -321,7 +327,8 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
     leftChats,
     editedMessages,
     deletedMessages,
-    chatLookups
+    chatLookups,
+    memberLookups
   }
 }
 
@@ -6099,4 +6106,367 @@ test('after a save the listed IDs without a name are looked up, at most 50, and 
       assert.deepEqual(controller.view().knownNames, { '-1001': 'Ops Team' })
     }
   )
+})
+
+// An admin's attachment, replied to with a mention of the bot in a group.
+const ADMIN_ID = 4242
+const REPORT_PDF: TelegramDocument = {
+  file_id: 'doc-report',
+  file_unique_id: 'r1',
+  file_name: 'report.pdf',
+  mime_type: 'application/pdf',
+  file_size: 300
+}
+
+function repliedTo(extra: Partial<TelegramMessage>, from: TelegramMessage['from'] | null = {
+  id: ADMIN_ID,
+  is_bot: false,
+  first_name: 'Admin'
+}): Partial<TelegramMessage> {
+  return {
+    reply_to_message: {
+      message_id: 50,
+      ...(from ? { from } : {}),
+      chat: { id: GROUP_ID, type: 'supergroup', title: 'Team' },
+      date: 999,
+      ...extra
+    }
+  }
+}
+
+function makeAdmin(deps: ReturnType<typeof makeMockDeps>, status: string | Error) {
+  let lookups = 0
+  deps.telegram.getChatMember = async (_token, _chatId, userId) => {
+    lookups++
+    if (status instanceof Error) throw status
+    return { status, user: { id: userId, is_bot: false, first_name: 'Admin' } }
+  }
+  return () => lookups
+}
+
+test("a mention replying to an admin's document hands that file to the Orca bot", async () => {
+  await withAccess(String(GROUP_ID), async (controller, deps) => {
+    const lookups = makeAdmin(deps, 'administrator')
+    await controller.handleIncomingUpdate(
+      groupUpdate(1, 555, '@demo_orca_bot summarize this', repliedTo({ document: REPORT_PDF }))
+    )
+    assert.equal(deps.sentToBots.length, 1)
+    assert.equal(lastBodyLine(deps), 'summarize this')
+    assert.equal(lastFileLine(deps).name, 'report.pdf')
+    assert.equal(lookups(), 1)
+
+    // The creator counts too; a second mention within minutes does not ask Telegram again.
+    await controller.handleIncomingUpdate(
+      groupUpdate(2, 555, '@demo_orca_bot and again', repliedTo({ document: REPORT_PDF }))
+    )
+    assert.equal(lastFileLine(deps).name, 'report.pdf')
+    assert.equal(lookups(), 1)
+  })
+})
+
+test("a mention replying to an admin's photo hands it over as an image", async () => {
+  await withAccess(String(GROUP_ID), async (controller, deps) => {
+    makeAdmin(deps, 'creator')
+    const photo = [{ file_id: 'ph-1', file_unique_id: 'p1', width: 10, height: 10, file_size: 100 }]
+    await controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot what is this?', repliedTo({ photo })))
+    assert.equal(deps.sentToBots.length, 1)
+    assert.match(deps.sentToBots[0].body, /Attached Telegram image/)
+  })
+})
+
+test("a non-admin, an unknown status or a failed lookup leaves the reply as its label", async () => {
+  for (const status of ['member', 'left', new Error('boom')]) {
+    await withAccess(String(GROUP_ID), async (controller, deps) => {
+      makeAdmin(deps, status)
+      await controller.handleIncomingUpdate(
+        groupUpdate(1, 555, '@demo_orca_bot summarize this', repliedTo({ document: REPORT_PDF }))
+      )
+      assert.equal(deps.sentToBots.length, 1)
+      assert.ok(!deps.sentToBots[0].body.includes(FILES_HEADER), 'no file attached')
+      assert.match(deps.sentToBots[0].body, /\[file: report\.pdf\]/)
+    })
+  }
+})
+
+test('no lookup and no download for the bot, an anonymous admin, a forward, a plain reply or a private chat', async () => {
+  await withAccess(`${GROUP_ID}, 555`, async (controller, deps) => {
+    const lookups = makeAdmin(deps, 'administrator')
+    const cases: Partial<TelegramMessage>[] = [
+      repliedTo({ document: REPORT_PDF }, BOT_USER),
+      repliedTo({ document: REPORT_PDF, sender_chat: { id: GROUP_ID, type: 'supergroup' } }, null),
+      repliedTo({
+        document: REPORT_PDF,
+        forward_origin: { type: 'channel', date: 1, chat: { id: -1009, type: 'channel', title: 'News' }, message_id: 3 }
+      }),
+      repliedTo({ text: 'just words' })
+    ]
+    for (const [i, extra] of cases.entries()) {
+      await controller.handleIncomingUpdate(groupUpdate(i + 1, 555, '@demo_orca_bot look', extra))
+      assert.ok(!deps.sentToBots.at(-1)?.body.includes(FILES_HEADER), `case ${i} attached a file`)
+    }
+    // Without a mention the reply is not addressed to the bot at all.
+    await controller.handleIncomingUpdate(groupUpdate(9, 555, 'look', repliedTo({ document: REPORT_PDF })))
+    assert.equal(lookups(), 0)
+    assert.equal(deps.sentToBots.length, cases.length)
+  })
+})
+
+test('a replied-to file over 20 MB is not downloaded and not refused: the label stays', async () => {
+  await withAccess(String(GROUP_ID), async (controller, deps) => {
+    const lookups = makeAdmin(deps, 'administrator')
+    await controller.handleIncomingUpdate(
+      groupUpdate(1, 555, '@demo_orca_bot read', repliedTo({ document: { ...REPORT_PDF, file_size: 30 * 1024 * 1024 } }))
+    )
+    assert.equal(lookups(), 0)
+    assert.ok(!deps.sentToBots[0].body.includes(FILES_HEADER))
+  })
+})
+
+test("[Try again] after a failed send does not download the admin's file again", async () => {
+  await withAccess(`${GROUP_ID}, 555`, async (controller, deps) => {
+    const lookups = makeAdmin(deps, 'administrator')
+    failFirstSend(deps)
+    let downloads = 0
+    const download = deps.telegram.downloadFile
+    deps.telegram.downloadFile = async (...args) => {
+      downloads++
+      return download(...args)
+    }
+    await within(
+      controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot summarize', repliedTo({ document: REPORT_PDF }))),
+      'the failed send'
+    )
+    const retry = buttonsOf(deps.sentMessages.at(-1))[0].callback_data
+    await within(controller.handleIncomingUpdate(buttonUpdate(2, 555, GROUP_ID, retry)), 'retry')
+    assert.equal(deps.sentToBots.length, 1)
+    assert.equal(lastFileLine(deps).name, 'report.pdf')
+    assert.equal(downloads, 1)
+    assert.equal(lookups(), 1)
+  })
+})
+
+test('a bare @mention replying to an admin attachment works; one that does not qualify is ignored', async () => {
+  await withAccess(String(GROUP_ID), async (controller, deps) => {
+    makeAdmin(deps, 'administrator')
+    await controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot', repliedTo({ document: REPORT_PDF })))
+    assert.equal(deps.sentToBots.length, 1)
+    assert.equal(lastFileLine(deps).name, 'report.pdf')
+    assert.equal(lastBodyLine(deps), 'Please open the attached file(s) above and respond.')
+
+    makeAdmin(deps, 'member')
+    // Another sender, so the cached admin answer does not apply.
+    await controller.handleIncomingUpdate(
+      groupUpdate(2, 555, '@demo_orca_bot', repliedTo({ document: REPORT_PDF }, { id: 9, is_bot: false, first_name: 'Guest' }))
+    )
+    assert.equal(deps.sentToBots.length, 1)
+  })
+})
+
+test('an over-20 MB image document from an admin falls back to the label without a lookup', async () => {
+  await withAccess(String(GROUP_ID), async (controller, deps) => {
+    const lookups = makeAdmin(deps, 'administrator')
+    const png: TelegramDocument = { file_id: 'big-png', file_unique_id: 'b1', file_name: 'a.png', mime_type: 'image/png', file_size: 30 * 1024 * 1024 }
+    await controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot look', repliedTo({ document: png })))
+    assert.equal(lookups(), 0)
+    assert.equal(deps.sentToBots.length, 1)
+    assert.ok(!deps.sentToBots[0].body.includes('Attached Telegram image'))
+  })
+})
+
+test('the same user is checked per group: an admin in one group is not one in another', async () => {
+  await withAccess(`${GROUP_ID}, -100777`, async (controller, deps) => {
+    const asked: (number | string)[] = []
+    deps.telegram.getChatMember = async (_t, chatId, userId) => {
+      asked.push(chatId)
+      return { status: chatId === GROUP_ID ? 'administrator' : 'member', user: { id: userId, is_bot: false, first_name: 'A' } }
+    }
+    const other = (n: number) => {
+      const u = groupUpdate(n, 555, '@demo_orca_bot x', repliedTo({ document: REPORT_PDF }))
+      u.message!.chat = { id: -100777, type: 'supergroup', title: 'Other' }
+      return u
+    }
+    await controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot x', repliedTo({ document: REPORT_PDF })))
+    assert.ok(deps.sentToBots[0].body.includes(FILES_HEADER))
+    await controller.handleIncomingUpdate(other(2))
+    assert.ok(!deps.sentToBots[1].body.includes(FILES_HEADER))
+    assert.deepEqual(asked, [GROUP_ID, -100777])
+  })
+})
+
+test('a private chat reply never looks up admins or attaches the replied-to file', async () => {
+  await withAccess('777888', async (controller, deps) => {
+    const lookups = makeAdmin(deps, 'administrator')
+    const update = textUpdate(1, 777888, '@demo_orca_bot look')
+    update.message!.reply_to_message = {
+      message_id: 50,
+      from: { id: ADMIN_ID, is_bot: false, first_name: 'Admin' },
+      chat: { id: 777888, type: 'private' },
+      date: 999,
+      document: REPORT_PDF
+    }
+    await controller.handleIncomingUpdate(update)
+    assert.equal(lookups(), 0)
+    assert.ok(!deps.sentToBots[0].body.includes(FILES_HEADER))
+  })
+})
+
+test("a mention replying to an admin's voice message is transcribed", async () => {
+  // No mime_type: a voice note still goes out as voice.ogg, audio/ogg.
+  const voice = { file_id: 'v1', file_unique_id: 'v1', duration: 3, file_size: 4000 }
+  const host = bridgesHost([
+    { id: 'b-voice002', token: REAL_TOKEN, voiceKey: VOICE_KEY, config: { ...VOICE_ON, allowGroups: true, allowedUserIds: String(GROUP_ID) } }
+  ])
+  const deps = makeMockDeps()
+  const calls: TranscribeParams[] = []
+  const { controller, worker } = await mountBridge(host, deps, {
+    transcribe: async (p) => {
+      calls.push(p)
+      return 'turn on the lights'
+    }
+  })
+  try {
+    await controller.testConnection()
+    makeAdmin(deps, 'creator')
+    await controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot', repliedTo({ voice })))
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].fileName, 'voice.ogg')
+    assert.equal(calls[0].mimeType, 'audio/ogg')
+    assert.equal(lastBodyLine(deps), '[Voice message, transcribed] turn on the lights')
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test("a message's own audio that replies to a voice note keeps its own name and format", async () => {
+  await withVoiceBridge({ config: VOICE_ON, voiceKey: VOICE_KEY }, async ({ controller, calls }) => {
+    const audio = { file_id: 'a-own', file_unique_id: 'a-own', duration: 3, file_size: 4000, file_name: 'song.mp3' }
+    await controller.handleIncomingUpdate(
+      voiceUpdate(1, 'audio', {
+        audio,
+        reply_to_message: {
+          message_id: 50,
+          from: { id: 777888, is_bot: false, first_name: 'User' },
+          chat: { id: 777888, type: 'private' },
+          date: 999,
+          voice: { file_id: 'v-other', file_unique_id: 'v-other', duration: 2, file_size: 1000 }
+        }
+      })
+    )
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].fileName, 'song.mp3')
+    assert.equal(calls[0].mimeType, 'application/octet-stream')
+  })
+})
+
+test('a slow admin lookup in one group does not hold up a message in another chat', async () => {
+  const host = mockHost({
+    capabilities: CAPABILITIES,
+    secrets: { botToken: '123456:TEST_TOKEN' },
+    settings: { enabled: true, defaultBot: 'Assistant', allowedUserIds: `${GROUP_ID}, 222`, proxyUrl: '', replyTimeoutSec: 300 }
+  })
+  const deps = makeMockDeps({
+    telegram: {
+      getUpdates: scriptedGetUpdates([
+        [groupUpdate(1, 555, '@demo_orca_bot summarize', repliedTo({ document: REPORT_PDF })), textUpdate(2, 222, 'quick question')]
+      ])
+    }
+  })
+  const release = Promise.withResolvers<void>()
+  const asked = Promise.withResolvers<void>()
+  deps.telegram.getChatMember = async (_t, _c, userId) => {
+    asked.resolve()
+    await release.promise
+    return { status: 'administrator', user: { id: userId, is_bot: false, first_name: 'Admin' } }
+  }
+  const replyB = Promise.withResolvers<void>()
+  const baseSendMessage = deps.telegram.sendMessage
+  deps.telegram.sendMessage = async (token, params, options) => {
+    const sent = await baseSendMessage(token, params, options)
+    if (String(params.chatId) === '222') replyB.resolve()
+    return sent
+  }
+  const { controller, worker } = await mountController(host, {
+    telegram: deps.telegram,
+    orcaCli: deps.orcaCli,
+    pollIntervalMs: 1,
+    retryBackoffMs: 1
+  })
+  try {
+    await within(asked.promise, 'the admin lookup starts')
+    await within(replyB.promise, 'chat 222 reply while the admin lookup hangs')
+    assert.equal(deps.sentToBots.length, 1, 'only chat 222 reached the Orca bot so far')
+
+    release.resolve()
+    await until(() => deps.sentToBots.length === 2, 'the group message after the lookup')
+    assert.ok(deps.sentToBots[1].body.includes(FILES_HEADER))
+  } finally {
+    release.resolve()
+    await controller.dispose()
+    await worker.deactivate()
+  }
+})
+
+type AdminCacheView = { adminCache: Map<string, { admin: boolean; expiresAt: number }> }
+
+test('an expired admin answer is dropped and asked again', async () => {
+  await withAccess(String(GROUP_ID), async (controller, deps) => {
+    const lookups = makeAdmin(deps, 'administrator')
+    const cache = (controller as unknown as AdminCacheView).adminCache
+    await controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot x', repliedTo({ document: REPORT_PDF })))
+    assert.equal(lookups(), 1)
+    const key = `${GROUP_ID}:${ADMIN_ID}`
+    cache.set(key, { admin: true, expiresAt: Date.now() - 1 })
+    makeAdmin(deps, 'member')
+    await controller.handleIncomingUpdate(groupUpdate(2, 555, '@demo_orca_bot x', repliedTo({ document: REPORT_PDF })))
+    // A demoted admin no longer counts once the cached answer expires.
+    assert.ok(!deps.sentToBots[1].body.includes(FILES_HEADER))
+    assert.equal(cache.get(key)?.admin, false)
+    assert.equal(cache.size, 1)
+  })
+})
+
+test('the admin cache is capped: expired entries go first, then the oldest', async () => {
+  await withAccess(String(GROUP_ID), async (controller, deps) => {
+    makeAdmin(deps, 'administrator')
+    const cache = (controller as unknown as AdminCacheView).adminCache
+    for (let i = 0; i < 1000; i++) cache.set(`old:${i}`, { admin: true, expiresAt: Date.now() - 1 })
+    await controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot x', repliedTo({ document: REPORT_PDF })))
+    assert.deepEqual([...cache.keys()], [`${GROUP_ID}:${ADMIN_ID}`])
+
+    cache.clear()
+    for (let i = 0; i < 1000; i++) cache.set(`fresh:${i}`, { admin: true, expiresAt: Date.now() + 60_000 })
+    await controller.handleIncomingUpdate(groupUpdate(2, 555, '@demo_orca_bot x', repliedTo({ document: REPORT_PDF })))
+    assert.equal(cache.size, 1000)
+    assert.ok(!cache.has('fresh:0'), 'the oldest answer was dropped')
+    assert.ok(cache.has(`${GROUP_ID}:${ADMIN_ID}`))
+  })
+})
+
+test('a bare @mention whose replied-to attachment does not qualify logs why at debug; an oversized one at info', async () => {
+  await withAccess(String(GROUP_ID), async (controller, deps, manager) => {
+    await manager.setDebugLogging(true)
+    makeAdmin(deps, 'member')
+    await controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot', repliedTo({ document: REPORT_PDF })))
+    assert.equal(deps.sentToBots.length, 0)
+    const logs = manager.getState().logs
+    assert.ok(
+      logs.some(
+        (e) =>
+          e.level === 'debug' &&
+          /^Ignored bare mention 101 in group -100500: the replied-to attachment was not handed over \(its sender 4242 is not a group admin/.test(e.message)
+      ),
+      JSON.stringify(logs.map((e) => e.message))
+    )
+
+    makeAdmin(deps, 'administrator')
+    await controller.handleIncomingUpdate(
+      groupUpdate(2, 555, '@demo_orca_bot read', repliedTo({ document: { ...REPORT_PDF, file_size: 30 * 1024 * 1024 } }))
+    )
+    assert.equal(deps.sentToBots.length, 1)
+    assert.ok(
+      manager
+        .getState()
+        .logs.some((e) => e.level === 'info' && /^Replied-to attachment of message 102 .* stays a label: .*over the 20 MB/.test(e.message))
+    )
+  })
 })
