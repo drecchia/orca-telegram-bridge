@@ -272,10 +272,16 @@ Depois disso, uma mensagem de voz, ou um arquivo de áudio (mp3, m4a, ogg, wav, 
 Um bot do Orca só consegue responder em texto, então o plugin lhe dá uma convenção: para enviar uma imagem ou um arquivo, o bot o escreve em uma linha própria como
 
 ```markdown
-![CPU usage, last hour](C:\Users\me\AppData\Local\Temp\cpu.png)
+![CPU usage, last hour](/path/to/cpu.png)
 ```
 
+O caminho é um caminho absoluto no computador que roda o Orca (`/home/…`, `C:\…`, `file://…` e `~/…` funcionam), ou um link https.
+
 O plugin avisa o bot do Orca disso em toda mensagem, tira essas linhas da resposta, envia o texto e depois envia cada arquivo com a sua legenda. Funciona para respostas diretas e para a [sincronização Orca → Telegram](#recursos).
+
+<p align="center">
+  <img src="docs/images/outbound-image-telegram.png" alt="A resposta do bot do Orca em um chat do Telegram, um resumo curto de CPU seguido de um gráfico de linhas do uso de CPU na última hora, com a legenda &quot;CPU usage, last hour&quot;" width="420">
+</p>
 
 - **Imagens** (PNG, JPEG, GIF, WEBP) vão como fotos. O plugin verifica o conteúdo do arquivo, não só a extensão. Uma foto que o Telegram recusa (grande ou longa demais) vai de novo como arquivo.
 - **Documentos**: PDF, CSV, TSV, TXT, MD, XLSX, XLS, DOCX, DOC, PPTX, PPT, ODT, ODS, ODP.

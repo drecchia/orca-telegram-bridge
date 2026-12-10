@@ -272,10 +272,16 @@ Orca 机器人运行的是读取文本的智能体 CLI，所以插件会先转�
 Orca 机器人只能用文本回答，所以插件给了它一个约定：要发送图片或文件，机器人把它单独写成一行，形如
 
 ```markdown
-![CPU usage, last hour](C:\Users\me\AppData\Local\Temp\cpu.png)
+![CPU usage, last hour](/path/to/cpu.png)
 ```
 
+路径是运行 Orca 的电脑上的绝对路径（`/home/…`、`C:\…`、`file://…` 和 `~/…` 都可以），或者一个 https 链接。
+
 插件会在每条消息中把这个约定告诉 Orca 机器人，把这些行从回复中取出，先发送文字，再逐个发送带说明的文件。它对直接回复和 [Orca → Telegram 同步](#功能)都有效。
+
+<p align="center">
+  <img src="docs/images/outbound-image-telegram.png" alt="Orca 机器人在 Telegram 聊天中的回复，一段简短的 CPU 摘要，后面是过去一小时 CPU 使用率的折线图，说明为 &quot;CPU usage, last hour&quot;" width="420">
+</p>
 
 - **图片**（PNG、JPEG、GIF、WEBP）作为照片发送。插件检查文件的内容，而不只是扩展名。Telegram 拒绝的照片（太大或太长）会作为文件重新发送。
 - **文档**：PDF、CSV、TSV、TXT、MD、XLSX、XLS、DOCX、DOC、PPTX、PPT、ODT、ODS、ODP。
