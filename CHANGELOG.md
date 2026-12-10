@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.19.0](https://github.com/drecchia/orca-telegram-bridge/compare/v0.18.0...v0.19.0) (2026-12-10)
+
+
+### Features
+
+* **groups:** hand an admin's replied-to attachment to the Orca bot ([68f6ddd](https://github.com/drecchia/orca-telegram-bridge/commit/68f6ddd8e280c91fdc0605fea1c1380895b92c44))
+* **groups:** hand an admin's replied-to attachment to the Orca bot ([9b3460b](https://github.com/drecchia/orca-telegram-bridge/commit/9b3460b96a4e9a36b26e309705383db1813e7699))
+
+
+### Bug Fixes
+
+* **groups:** accept a bare [@mention](https://github.com/mention) reply and cap image documents at 20 MB ([3a847cd](https://github.com/drecchia/orca-telegram-bridge/commit/3a847cd73800998022c4929fbadbfdc257f434a4))
+* **groups:** run the admin lookup in the chat queue and name voice files by the sent attachment ([243da2d](https://github.com/drecchia/orca-telegram-bridge/commit/243da2d9696fd5841762f891744b2d2769093d45))
+
 ## [0.18.0](https://github.com/drecchia/orca-telegram-bridge/compare/v0.17.3...v0.18.0) (2026-12-05)
 
 
