@@ -37,7 +37,7 @@
 - 通过 `orca.secrets`（操作系统密钥环）**加密存储 Bot Token**
 - **支持 HTTP 代理**（`proxyUrl` 或 `HTTPS_PROXY` / `HTTP_PROXY`）
 - **按聊天绑定 Orca 上下文**：为每个 Telegram 聊天保留一个专用的 Orca 聊天来保存多轮对话历史，并通过 `botId` 自动跟踪 Orca 机器人的改名。Orca 聊天以 Telegram 聊天命名，例如 `telegram@drecchia`（个人用 `@username`，否则用姓名；群组用群名），在第一次回答后取代 Orca 自动生成的“Telegram: …”标题；用 `/rename` 或在 Orca 中设置的标题会被保留
-- **Telegram → Orca 图片和文件**：把压缩的照片、图片文档以及任何其他文件（电子表格、PDF、CSV、Office、文本……，最大不超过 Telegram 机器人的 20 MB 限制）下载到本地，并把它们的路径和原始文件名（以及可选的说明文字）交给 Orca 机器人；更大的文件会得到一条明确的回复，而不是沉默
+- **Telegram → Orca 图片和文件**：把压缩的照片、图片文档以及任何其他文件（电子表格、PDF、CSV、Office、文本……，最大不超过 Telegram 机器人的 20 MB 限制）下载到本地，并把它们的路径和原始文件名（以及可选的说明文字）交给 Orca 机器人；更大的文件会得到一条明确的回复，而不是沉默；一次发送的多个文件或照片（相册）会作为一条消息送达，只回复一次
 - **Orca → Telegram 图片和文档**：Orca 机器人通过写 `![caption](path or https URL)` 来附上文件；插件会把它作为照片或文档发送
 - **语音消息**：按桥接设置，语音消息和音频文件会通过 OpenRouter 或 OpenAI 转写，并以文字形式交给 Orca 机器人
 - **可选的 Orca 端同步**（`syncOrcaOutbound`）：把机器人在已绑定聊天中的回答发送到 Telegram，即使这一轮是在 Orca 中开始的：在 Orca 中输入的消息、提醒、定时运行、来自其他智能体的事件或邮件。每个完成的回合只发送最后一条消息，绝不发送触发它的那条消息：Orca 的聊天不会说明用户消息是谁写的，所以自动化提示、后台任务通知和你在 Orca 中输入的内容都留在 Orca 中。与 Orca 一样，以 `NO_REPLY` 结尾或以它开头（`NO_REPLY ---NOTE--- …`）的回答不会发送任何内容

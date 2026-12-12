@@ -172,6 +172,8 @@ export type BridgeDeps = {
   orcaCli: OrcaCliRunner
   renderTable?: (table: ExtractedTable) => Promise<Buffer | null>
   downloadDir?: string
+  // How long an album's items are held for the rest of it (tests).
+  albumWindowMs?: number
   pollIntervalMs?: number
   outboundPollIntervalMs?: number
   retryBackoffMs?: number
@@ -247,6 +249,45 @@ function safeDocumentName(fileName: string | undefined, telegramPath: string): s
 function describeDocument(doc: TelegramDocument): string {
   const ext = path.extname(doc.file_name ?? '').toLowerCase().replace(/[^a-z0-9._-]/g, '_').slice(0, 16)
   return `document ${ext || '(no extension)'} ${doc.file_size ?? 'unknown'} bytes`
+}
+
+// What one message carries as an incoming image or file, and whether the bridge must refuse it.
+type MessageAttachment = {
+  messageId: number
+  image: IncomingTelegramImage | null
+  // An image the bridge cannot send on (SVG, HEIC, ...).
+  unsupportedImage: boolean
+  // Any other document, passed on as a file.
+  file: TelegramDocument | null
+  // A file above the 20 MB a Telegram bot can download.
+  tooLarge: boolean
+}
+
+function attachmentOf(msg: TelegramMessage): MessageAttachment {
+  const image = extractIncomingImage(msg)
+  const unsupportedImage = !image && Boolean(msg.document?.mime_type?.toLowerCase().startsWith('image/'))
+  const file = !image && !unsupportedImage ? (msg.document ?? null) : null
+  return { messageId: msg.message_id, image, unsupportedImage, file, tooLarge: (file?.file_size ?? 0) > MAX_TELEGRAM_DOWNLOAD_BYTES }
+}
+
+// The images and files of an album as handed to processAuthorizedMessage, in the order they arrived.
+type AlbumItem = { messageId: number; image: IncomingTelegramImage | null; file: TelegramDocument | null }
+
+// An album's items arrive as separate updates sharing a media_group_id. They are held this long after
+// the last one (at most ALBUM_MAX_ITEMS, Telegram's own limit) and handled as one message.
+const ALBUM_WINDOW_MS = 1000
+const ALBUM_MAX_ITEMS = 10
+// At most this many albums are held at once; the oldest is handled early.
+const ALBUM_MAX_HELD = 50
+
+type AlbumEntry = { update: TelegramUpdate; msg: TelegramMessage }
+type HeldAlbum = {
+  entries: AlbumEntry[]
+  timer?: ReturnType<typeof setTimeout>
+  language: ReturnType<typeof messageLanguage.getStore>
+  signal: AbortSignal | undefined
+  settle: (done: Promise<void>) => void
+  done: Promise<void>
 }
 
 // User ids are positive; group and supergroup chat ids are negative.
@@ -869,6 +910,11 @@ export class BridgeRuntime {
   // One batch at a time: the panel's Send now and the timer's batch never send the same files twice.
   private learnBatches: Promise<void> = Promise.resolve()
   private readonly chatQueues = new Map<string, Promise<void>>()
+  // Albums waiting for their last item, by `chatId:media_group_id`.
+  private readonly heldAlbums = new Map<string, HeldAlbum>()
+  // Released albums whose accept step still runs, by chat: the chat's next message waits for it, so the
+  // album is queued first. An entry goes when that step ends.
+  private readonly albumAccepts = new Map<string, Promise<unknown>>()
   private readonly activeTelegramTgChats = new Set<string>()
   private readonly activeTelegramOrcaChats = new Set<string>()
   // With 'auto': the last Telegram language of each allowed chat, kept in storage (chatLanguages).
@@ -1326,26 +1372,72 @@ export class BridgeRuntime {
         )
       }
     }
-    let image = extractIncomingImage(msg)
-    const unsupportedImage =
-      !image && Boolean(msg.document?.mime_type?.toLowerCase().startsWith('image/'))
-    let voice = msg.voice ?? msg.audio ?? null
-    // Any other document (spreadsheet, PDF, archive…) goes to the Orca bot as a file.
-    let file = !image && !unsupportedImage ? (msg.document ?? null) : null
-    // Telegram lets a bot download 20 MB at most; an unknown size is tried.
-    const fileTooLarge = (file?.file_size ?? 0) > MAX_TELEGRAM_DOWNLOAD_BYTES
-    const group = inGroup ? this.groupMessageText(msg, Boolean(image || voice || file)) : null
-    const text = inGroup ? (group?.text ?? null) : (msg.text ?? msg.caption ?? '').trim()
-    if (text === null) {
-      await this.appendLog(
-        'debug',
-        'bridge',
-        this.learnsInGroups()
-          ? `Ignored message ${msg.message_id} in group ${tgChatId}: learning mode reads only conversation lines, and only while restricted.`
-          : `Ignored message ${msg.message_id} in group ${tgChatId}: not a command, mention or reply to the bot.`
-      )
+    // The items of an album arrive as separate updates: they are held briefly and handled as one message.
+    if (msg.media_group_id && (msg.photo?.length || msg.document)) return this.holdAlbumItem(update, msg, signal)
+    // A message sent right after the sender's own album is answered after it: the album goes now.
+    for (const [key, held] of [...this.heldAlbums]) {
+      const first = held.entries[0].msg
+      if (first.chat.id === msg.chat.id && first.from?.id === msg.from?.id && key !== `${msg.chat.id}:${msg.media_group_id}`) {
+        this.releaseAlbum(key)
+      }
+    }
+    await this.albumAccepts.get(tgChatId)
+    return this.acceptMessages([{ update, msg }], signal)
+  }
+
+  // From the addressing on: one message, or the items of one album in arrival order. An album is one
+  // turn: its first non-empty caption is the text, and it is addressed to the bot when any item is.
+  private async acceptMessages(entries: AlbumEntry[], signal?: AbortSignal): Promise<{ done: Promise<void> } | null> {
+    const tgChatId = String(entries[0].msg.chat.id)
+    const inGroup = isGroupChat(entries[0].msg.chat)
+    const allowed = parseAllowedIds(this.config.allowedUserIds)
+    const album = entries.length > 1
+    const parts = entries.map((e) => attachmentOf(e.msg))
+    const voices = entries.map((e) => (album ? null : (e.msg.voice ?? e.msg.audio ?? null)))
+    const groups = inGroup
+      ? entries.map((e, i) => this.groupMessageText(e.msg, Boolean(parts[i].image || parts[i].file || voices[i])))
+      : []
+    let leadIdx = 0
+    if (inGroup) {
+      // A mention, command or reply to the bot on any item addresses the whole album.
+      const addressed = groups.findIndex((g) => g?.addressed)
+      if (addressed >= 0) leadIdx = addressed
+      else {
+        // Read quietly ('all' mode): the caption may be on any item.
+        const worded = groups.findIndex((g) => Boolean(g?.text))
+        leadIdx = worded >= 0 ? worded : groups.findIndex((g) => g !== null)
+      }
+    } else {
+      const captioned = entries.findIndex((e) => (e.msg.text ?? e.msg.caption ?? '').trim())
+      leadIdx = captioned >= 0 ? captioned : 0
+    }
+    const group = leadIdx >= 0 ? (groups[leadIdx] ?? null) : null
+    const leadText = leadIdx < 0 ? null : inGroup ? (group?.text ?? null) : (entries[leadIdx].msg.text ?? entries[leadIdx].msg.caption ?? '').trim()
+    if (leadText === null) {
+      for (const e of entries) {
+        await this.appendLog(
+          'debug',
+          'bridge',
+          this.learnsInGroups()
+            ? `Ignored message ${e.msg.message_id} in group ${tgChatId}: learning mode reads only conversation lines, and only while restricted.`
+            : `Ignored message ${e.msg.message_id} in group ${tgChatId}: not a command, mention or reply to the bot.`
+        )
+      }
       return null
     }
+    // Each item of a file album can carry its own caption: none is lost, they are joined in message id order.
+    const text = album
+      ? entries.map((e, i) => (i === leadIdx ? leadText : (e.msg.caption ?? '').trim())).filter(Boolean).join('\n\n')
+      : leadText
+    const { update, msg } = entries[leadIdx]
+    // For the checks below an album carries an image, a file or an unsupported image when any item does.
+    let image = parts.find((p) => p.image)?.image ?? null
+    const unsupportedImage = parts.some((p) => p.unsupportedImage)
+    let voice = voices[0]
+    // Any other document (spreadsheet, PDF, archive…) goes to the Orca bot as a file.
+    let file = parts.find((p) => p.file)?.file ?? null
+    // Telegram lets a bot download 20 MB at most; an unknown size is tried.
+    const fileTooLarge = parts.some((p) => p.tooLarge)
     // A bare '@bot' replying to an attachment has no words; its media may still come from the reply.
     const repliesToMedia = Boolean(group?.addressed && msg.reply_to_message && hasMedia(msg.reply_to_message))
     if (!text && !image && !unsupportedImage && !voice && !file && !repliesToMedia) return null
@@ -1408,6 +1500,8 @@ export class BridgeRuntime {
     // @bot in a reply to an admin's attachment: that attachment is handed over like the message's own.
     // The admin lookup runs in the chat's queue, so a slow Telegram answer never holds up other chats.
     const checkReplied = repliesToMedia && !image && !unsupportedImage && !voice && !file && !isCommand
+    // The items of an album that go on after the refused ones, for [Try again].
+    let albumItems: AlbumItem[] | undefined
     const done = this.enqueueChatWork(tgChatId, async () => {
       try {
         if (checkReplied) {
@@ -1429,41 +1523,29 @@ export class BridgeRuntime {
             file = replied.file
           }
         }
-        if (unsupportedImage) {
-          if (unaddressed) {
-            await this.appendLog(
-              'info',
-              'bridge',
-              `Unsupported image ${msg.message_id} in group ${tgChatId} was not addressed to the bot: no notice sent.`
-            )
-            return
-          }
-          const token = await this.readToken()
-          if (token) {
-            await this.safeSendTelegram(
-              token,
-              msg.chat.id,
-              this.i18n.unsupportedImage,
-              msg.message_id
-            )
-          }
+        if (!album && unsupportedImage) {
+          await this.refuseUnsupportedImage(msg, unaddressed)
           return
         }
-        if (file && fileTooLarge) {
-          await this.appendLog(
-            'info',
-            'bridge',
-            `Refused ${describeDocument(file)} in message ${msg.message_id}, chat ${tgChatId}: over the 20 MB a Telegram bot can download.`
-          )
-          if (unaddressed) return
-          const token = await this.readToken()
-          if (token) {
-            await this.safeSendTelegram(token, msg.chat.id, this.i18n.fileTooLarge, msg.message_id)
-          }
+        if (!album && file && fileTooLarge) {
+          await this.refuseLargeFile(msg, file, unaddressed)
           return
         }
         if (voice) {
           await this.processVoiceMessage(msg, voice, text, signal, update.update_id, unaddressed)
+          return
+        }
+        if (album) {
+          // Each refused item is answered on its own; the rest go on as one message.
+          const items: AlbumItem[] = []
+          for (const [i, p] of parts.entries()) {
+            if (p.unsupportedImage) await this.refuseUnsupportedImage(entries[i].msg, unaddressed)
+            else if (p.file && p.tooLarge) await this.refuseLargeFile(entries[i].msg, p.file, unaddressed)
+            else items.push({ messageId: p.messageId, image: p.image, file: p.file })
+          }
+          albumItems = items
+          if (items.length === 0) return
+          await this.processAuthorizedMessage(msg, text, null, null, signal, update.update_id, false, unaddressed, [], [], items)
           return
         }
         await this.processAuthorizedMessage(msg, text, image, file, signal, update.update_id, false, unaddressed)
@@ -1472,7 +1554,12 @@ export class BridgeRuntime {
         // so what lands here never reached it and may be sent again.
         // The attachment as sent, possibly the admin's replied-to one swapped in above.
         const [sentImage, sentVoice, sentFile] = [image, voice, file]
-        const rerun = unsupportedImage || fileTooLarge
+        const rerun = album
+          ? albumItems?.length
+            ? (s: AbortSignal | undefined) =>
+                this.processAuthorizedMessage(msg, text, null, null, s, update.update_id, false, false, [], [], albumItems)
+            : undefined
+          : unsupportedImage || fileTooLarge
           ? undefined
           : sentVoice
           ? (s: AbortSignal | undefined) => this.processVoiceMessage(msg, sentVoice, text, s, update.update_id)
@@ -1481,6 +1568,114 @@ export class BridgeRuntime {
       }
     })
     return { done }
+  }
+
+  private async refuseUnsupportedImage(msg: TelegramMessage, unaddressed: boolean): Promise<void> {
+    if (unaddressed) {
+      await this.appendLog(
+        'info',
+        'bridge',
+        `Unsupported image ${msg.message_id} in group ${msg.chat.id} was not addressed to the bot: no notice sent.`
+      )
+      return
+    }
+    const token = await this.readToken()
+    if (token) await this.safeSendTelegram(token, msg.chat.id, this.i18n.unsupportedImage, msg.message_id)
+  }
+
+  private async refuseLargeFile(msg: TelegramMessage, file: TelegramDocument, unaddressed: boolean): Promise<void> {
+    await this.appendLog(
+      'info',
+      'bridge',
+      `Refused ${describeDocument(file)} in message ${msg.message_id}, chat ${msg.chat.id}: over the 20 MB a Telegram bot can download.`
+    )
+    if (unaddressed) return
+    const token = await this.readToken()
+    if (token) await this.safeSendTelegram(token, msg.chat.id, this.i18n.fileTooLarge, msg.message_id)
+  }
+
+  // Holds an album item until no other arrives for the window, then handles them all as one message.
+  // Returns at once with a promise of the finished work, so the poll loop never waits for the album.
+  private holdAlbumItem(
+    update: TelegramUpdate,
+    msg: TelegramMessage,
+    signal: AbortSignal | undefined
+  ): { done: Promise<void> } {
+    if (signal?.aborted || this.disposed) {
+      void this.appendLog('info', 'bridge', `Dropped message ${msg.message_id} in chat ${msg.chat.id}: the bridge is stopping, so its album is not held.`)
+      return { done: Promise.resolve() }
+    }
+    const key = `${msg.chat.id}:${msg.media_group_id}`
+    let held = this.heldAlbums.get(key)
+    if (!held) {
+      // Bounded: with too many albums held, the oldest goes now.
+      if (this.heldAlbums.size >= ALBUM_MAX_HELD) {
+        const oldest = this.heldAlbums.keys().next().value
+        if (oldest !== undefined) this.releaseAlbum(oldest)
+      }
+      let settle: (done: Promise<void>) => void = () => {}
+      const done = new Promise<void>((resolve) => {
+        settle = (work) => void work.then(resolve, resolve)
+      })
+      held = { entries: [], language: messageLanguage.getStore(), signal, settle, done }
+      this.heldAlbums.set(key, held)
+    }
+    if (held.entries.some((e) => e.msg.message_id === msg.message_id)) {
+      void this.appendLog('debug', 'bridge', `Ignored message ${msg.message_id} in chat ${msg.chat.id}: already held for its album.`)
+      return { done: held.done }
+    }
+    held.entries.push({ update, msg })
+    clearTimeout(held.timer)
+    if (held.entries.length >= ALBUM_MAX_ITEMS) {
+      this.releaseAlbum(key)
+    } else {
+      held.timer = setTimeout(() => this.releaseAlbum(key), this.deps.albumWindowMs ?? ALBUM_WINDOW_MS)
+    }
+    return { done: held.done }
+  }
+
+  // Hands a held album to the normal flow, in the language and with the abort signal of its first item.
+  private releaseAlbum(key: string): void {
+    const held = this.heldAlbums.get(key)
+    if (!held) return
+    this.heldAlbums.delete(key)
+    clearTimeout(held.timer)
+    const chat = String(held.entries[0].msg.chat.id)
+    // The timer can fire while polling stops: such an album is dropped, as in dropHeldAlbums.
+    if (held.signal?.aborted) {
+      held.settle(Promise.resolve())
+      void this.appendLog('info', 'bridge', `Dropped a held album of ${held.entries.length} message(s) in chat ${chat}: the bridge is stopping.`)
+      return
+    }
+    // The order the sender picked the files in is the order of their message ids.
+    held.entries.sort((a, b) => a.msg.message_id - b.msg.message_id)
+    const run = () => this.acceptMessages(held.entries, held.signal)
+    const accepted = held.language ? messageLanguage.run(held.language, run) : run()
+    const gate = Promise.all([this.albumAccepts.get(chat), accepted]).catch(() => {})
+    this.albumAccepts.set(chat, gate)
+    void gate.finally(() => {
+      if (this.albumAccepts.get(chat) === gate) this.albumAccepts.delete(chat)
+    })
+    held.settle(
+      (async () => {
+        try {
+          await (await accepted)?.done
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err)
+          await this.appendLog('error', 'bridge', `Album of ${held.entries.length} message(s) failed: ${message}`, describeError(err))
+        }
+      })()
+    )
+  }
+
+  // Albums still waiting when polling stops are dropped (their updates are already past the offset).
+  private dropHeldAlbums(): void {
+    for (const [key, held] of [...this.heldAlbums]) {
+      this.heldAlbums.delete(key)
+      clearTimeout(held.timer)
+      held.settle(Promise.resolve())
+      void this.appendLog('info', 'bridge', `Dropped a held album of ${held.entries.length} message(s) in chat ${key.split(':')[0]}: the bridge is stopping.`)
+    }
   }
 
   private async acceptCallbackQuery(
@@ -2173,10 +2368,8 @@ export class BridgeRuntime {
     if (!reply.from) return { reason: 'the replied-to message was sent anonymously' }
     if (reply.from.is_bot || reply.from.id === this.botUserId) return { reason: 'the replied-to message is from a bot' }
     if (!hasMedia(reply)) return { reason: 'the replied-to message has no attachment' }
-    const image = extractIncomingImage(reply)
+    const { image, unsupportedImage: unsupported, file } = attachmentOf(reply)
     const voice = reply.voice ?? reply.audio ?? null
-    const unsupported = !image && Boolean(reply.document?.mime_type?.toLowerCase().startsWith('image/'))
-    const file = !image && !unsupported ? (reply.document ?? null) : null
     if (((voice ?? reply.document)?.file_size ?? 0) > MAX_TELEGRAM_DOWNLOAD_BYTES) {
       return { reason: 'the replied-to file is over the 20 MB a Telegram bot can download', tooLarge: true }
     }
@@ -2237,16 +2430,28 @@ export class BridgeRuntime {
     unaddressed = false,
     // Images and files saved by an earlier try of this message, so [Try again] does not download them again.
     savedImagePaths: string[] = [],
-    savedFiles: { path: string; name: string }[] = []
+    savedFiles: { path: string; name: string }[] = [],
+    // The images and files of an album handled as one message; image and file are null then.
+    album?: AlbumItem[]
   ): Promise<void> {
     const token = await this.readToken()
     if (!token) return
+    const imageItems = album
+      ? album.flatMap((i) => (i.image ? [{ messageId: i.messageId, image: i.image }] : []))
+      : image
+      ? [{ messageId: msg.message_id, image }]
+      : []
+    const fileItems = album
+      ? album.flatMap((i) => (i.file ? [{ messageId: i.messageId, file: i.file }] : []))
+      : file
+      ? [{ messageId: msg.message_id, file }]
+      : []
 
     const tgChatId = String(msg.chat.id)
     const fromId = msg.from ? String(msg.from.id) : tgChatId
     const senderLabel = formatSenderLabel(msg)
 
-    if (!image && !file && !fromVoice && !msg.forward_origin && text.startsWith('/')) {
+    if (!imageItems.length && !fileItems.length && !fromVoice && !msg.forward_origin && text.startsWith('/')) {
       const handled = await this.handleSlashCommand(token, msg, text)
       if (handled) return
     }
@@ -2267,8 +2472,8 @@ export class BridgeRuntime {
     // Only the length of what the user wrote is logged, never the text; a file only by extension and size.
     const content = [
       text ? `${fromVoice ? 'transcript' : 'text'} ${text.length} chars` : '',
-      image ? 'image' : '',
-      file ? describeDocument(file) : ''
+      imageItems.length > 1 ? `${imageItems.length} images` : imageItems.length ? 'image' : '',
+      ...fileItems.map((f) => describeDocument(f.file))
     ].filter(Boolean).join(' + ')
     await this.appendLog('info', 'dispatch', `[TG ${senderLabel} -> ${binding.botName}] ${content}`)
     this.emitState()
@@ -2290,14 +2495,16 @@ export class BridgeRuntime {
     // Never for an unaddressed group line: those stay quiet.
     const working = unaddressed ? null : this.startWorkingLine(token, msg)
     try {
-      if (image && imagePaths.length === 0) {
-        if (!unaddressed) await this.sendTypingAction(token, msg.chat.id)
-        const savedPath = await this.downloadTelegramImage(token, image, msg.message_id, signal)
-        imagePaths.push(savedPath)
+      // What an earlier try saved is kept (the arrays grow as each download finishes), so a retry
+      // downloads only the rest.
+      const missingImages = imageItems.slice(imagePaths.length)
+      const missingFiles = fileItems.slice(files.length)
+      if ((missingImages.length || missingFiles.length) && !unaddressed) await this.sendTypingAction(token, msg.chat.id)
+      for (const item of missingImages) {
+        imagePaths.push(await this.downloadTelegramImage(token, item.image, item.messageId, signal))
       }
-      if (file && files.length === 0) {
-        if (!unaddressed) await this.sendTypingAction(token, msg.chat.id)
-        files.push(await this.downloadTelegramDocument(token, file, msg.message_id, signal))
+      for (const item of missingFiles) {
+        files.push(await this.downloadTelegramDocument(token, item.file, item.messageId, signal))
       }
 
       const result = await this.dispatchTraced(stats, {
@@ -2410,7 +2617,7 @@ export class BridgeRuntime {
           err,
           stats.sent
             ? undefined
-            : (s) => this.processAuthorizedMessage(msg, text, image, file, s, updateId, fromVoice, false, imagePaths, files)
+            : (s) => this.processAuthorizedMessage(msg, text, image, file, s, updateId, fromVoice, false, imagePaths, files, album)
         )
       }
     } finally {
@@ -3739,6 +3946,9 @@ export class BridgeRuntime {
     this.pollAbort?.abort()
     this.pollAbort = null
     await Promise.all(loops)
+    // After the loops: an update they were still accepting could otherwise hold an album behind this.
+    this.dropHeldAlbums()
+    await Promise.all(this.albumAccepts.values())
     // Replies still running in chat queues got the aborted poll signal; wait for them to settle.
     await Promise.all(this.chatQueues.values())
   }
