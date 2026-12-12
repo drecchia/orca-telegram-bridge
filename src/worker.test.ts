@@ -6763,3 +6763,28 @@ test('stopping the bridge drops a held album, and later items are not held', asy
     assert.ok(logs.some((m) => m.startsWith('Dropped message 302') && m.includes('not held')))
   })
 })
+
+test('a message sent right after an album by the same person is answered after the album', async () => {
+  await withAccess('555', async (controller, deps) => {
+    await allHandled(controller, [
+      albumItem(1, 555, 555, 'A1', { file_id: 'one' }, 'look at these'),
+      albumItem(2, 555, 555, 'A1', { file_id: 'two' }),
+      textUpdate(3, 555, 'and compare them with last week')
+    ])
+    assert.equal(deps.sentToBots.length, 2)
+    assert.equal(deps.sentToBots[0].body.split('\n').at(-1), 'look at these')
+    assert.ok(deps.sentToBots[0].body.includes('two.pdf'))
+    assert.equal(lastBodyLine(deps), 'and compare them with last week')
+  })
+})
+
+test('the captions of every item of an album are kept, in message id order', async () => {
+  await withAccess('555', async (controller, deps) => {
+    await allHandled(controller, [
+      albumItem(2, 555, 555, 'A1', { file_id: 'two' }, 'this is the old contract'),
+      albumItem(1, 555, 555, 'A1', { file_id: 'one' }, 'this is the new contract')
+    ])
+    assert.equal(deps.sentToBots.length, 1)
+    assert.ok(deps.sentToBots[0].body.endsWith('this is the new contract\n\nthis is the old contract'))
+  })
+})

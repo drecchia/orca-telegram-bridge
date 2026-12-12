@@ -912,6 +912,9 @@ export class BridgeRuntime {
   private readonly chatQueues = new Map<string, Promise<void>>()
   // Albums waiting for their last item, by `chatId:media_group_id`.
   private readonly heldAlbums = new Map<string, HeldAlbum>()
+  // Released albums whose accept step still runs, by chat: the chat's next message waits for it, so the
+  // album is queued first. An entry goes when that step ends.
+  private readonly albumAccepts = new Map<string, Promise<unknown>>()
   private readonly activeTelegramTgChats = new Set<string>()
   private readonly activeTelegramOrcaChats = new Set<string>()
   // With 'auto': the last Telegram language of each allowed chat, kept in storage (chatLanguages).
@@ -1371,6 +1374,14 @@ export class BridgeRuntime {
     }
     // The items of an album arrive as separate updates: they are held briefly and handled as one message.
     if (msg.media_group_id && (msg.photo?.length || msg.document)) return this.holdAlbumItem(update, msg, signal)
+    // A message sent right after the sender's own album is answered after it: the album goes now.
+    for (const [key, held] of [...this.heldAlbums]) {
+      const first = held.entries[0].msg
+      if (first.chat.id === msg.chat.id && first.from?.id === msg.from?.id && key !== `${msg.chat.id}:${msg.media_group_id}`) {
+        this.releaseAlbum(key)
+      }
+    }
+    await this.albumAccepts.get(tgChatId)
     return this.acceptMessages([{ update, msg }], signal)
   }
 
@@ -1401,8 +1412,8 @@ export class BridgeRuntime {
       leadIdx = captioned >= 0 ? captioned : 0
     }
     const group = leadIdx >= 0 ? (groups[leadIdx] ?? null) : null
-    const text = leadIdx < 0 ? null : inGroup ? (group?.text ?? null) : (entries[leadIdx].msg.text ?? entries[leadIdx].msg.caption ?? '').trim()
-    if (text === null) {
+    const leadText = leadIdx < 0 ? null : inGroup ? (group?.text ?? null) : (entries[leadIdx].msg.text ?? entries[leadIdx].msg.caption ?? '').trim()
+    if (leadText === null) {
       for (const e of entries) {
         await this.appendLog(
           'debug',
@@ -1414,6 +1425,10 @@ export class BridgeRuntime {
       }
       return null
     }
+    // Each item of a file album can carry its own caption: none is lost, they are joined in message id order.
+    const text = album
+      ? entries.map((e, i) => (i === leadIdx ? leadText : (e.msg.caption ?? '').trim())).filter(Boolean).join('\n\n')
+      : leadText
     const { update, msg } = entries[leadIdx]
     // For the checks below an album carries an image, a file or an unsupported image when any item does.
     let image = parts.find((p) => p.image)?.image ?? null
@@ -1625,14 +1640,26 @@ export class BridgeRuntime {
     if (!held) return
     this.heldAlbums.delete(key)
     clearTimeout(held.timer)
+    const chat = String(held.entries[0].msg.chat.id)
+    // The timer can fire while polling stops: such an album is dropped, as in dropHeldAlbums.
+    if (held.signal?.aborted) {
+      held.settle(Promise.resolve())
+      void this.appendLog('info', 'bridge', `Dropped a held album of ${held.entries.length} message(s) in chat ${chat}: the bridge is stopping.`)
+      return
+    }
     // The order the sender picked the files in is the order of their message ids.
     held.entries.sort((a, b) => a.msg.message_id - b.msg.message_id)
+    const run = () => this.acceptMessages(held.entries, held.signal)
+    const accepted = held.language ? messageLanguage.run(held.language, run) : run()
+    const gate = Promise.all([this.albumAccepts.get(chat), accepted]).catch(() => {})
+    this.albumAccepts.set(chat, gate)
+    void gate.finally(() => {
+      if (this.albumAccepts.get(chat) === gate) this.albumAccepts.delete(chat)
+    })
     held.settle(
       (async () => {
         try {
-          const run = () => this.acceptMessages(held.entries, held.signal)
-          const accepted = await (held.language ? messageLanguage.run(held.language, run) : run())
-          await accepted?.done
+          await (await accepted)?.done
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err)
           await this.appendLog('error', 'bridge', `Album of ${held.entries.length} message(s) failed: ${message}`, describeError(err))
@@ -3921,6 +3948,7 @@ export class BridgeRuntime {
     await Promise.all(loops)
     // After the loops: an update they were still accepting could otherwise hold an album behind this.
     this.dropHeldAlbums()
+    await Promise.all(this.albumAccepts.values())
     // Replies still running in chat queues got the aborted poll signal; wait for them to settle.
     await Promise.all(this.chatQueues.values())
   }
