@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.20.0](https://github.com/drecchia/orca-telegram-bridge/compare/v0.19.0...v0.20.0) (2026-12-12)
+
+
+### Features
+
+* **files:** handle a Telegram album as one turn with one reply ([b343fea](https://github.com/drecchia/orca-telegram-bridge/commit/b343feaaaac5115fcaafd963066dfafcb0e02eac))
+* **files:** handle a Telegram album as one turn with one reply ([8c765ef](https://github.com/drecchia/orca-telegram-bridge/commit/8c765efd1ad21cb60f794f44068c988a2e34e6dd))
+
+
+### Bug Fixes
+
+* **files:** address review of album batching ([2713131](https://github.com/drecchia/orca-telegram-bridge/commit/2713131faeffb3b7da55e99f36ff7c2f22975d0f))
+* **files:** keep chat order and every caption of an album ([da4e346](https://github.com/drecchia/orca-telegram-bridge/commit/da4e346120475f072e78c1c453dbe2ba3b5d346c))
+
 ## [0.19.0](https://github.com/drecchia/orca-telegram-bridge/compare/v0.18.0...v0.19.0) (2026-12-10)
 
 
