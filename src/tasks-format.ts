@@ -165,6 +165,8 @@ export type DetailLabels = {
   linkedWorker: string
   linkedPr: string
   linkedOther: (kind: string) => string
+  workerStarted: string
+  workerDone: string
   actorBot: string
   actorOwner: string
   actorOther: string
@@ -285,6 +287,8 @@ export function groupView(
 // ---- Level 3: one task's detail ----
 
 export type TaskDecision = { question: string; replies: { label: string; recommended: boolean }[] }
+/** A bot comment that carries a question: the lead (comment + question) and its options. */
+export type AskComment = { lead: string; options: { label: string; recommended: boolean }[] }
 export type TaskEvent = {
   id: string
   at: number
@@ -292,8 +296,10 @@ export type TaskEvent = {
   what:
     | { kind: 'made' }
     | { kind: 'linked'; linkKinds: string[] }
+    | { kind: 'workerStarted'; title: string }
+    | { kind: 'workerDone'; state: string; subject: string }
     | { kind: 'status'; from: string; to: string; note?: string }
-    | { kind: 'commented'; text: string; answered: boolean }
+    | { kind: 'commented'; text: string; answered: boolean; ask?: AskComment }
     | { kind: 'edited'; changes: { field: 'title' | 'doneMeans' | 'description'; from: string; to: string }[] }
 }
 /** Everything the detail may show. Internal ids (uid, bot, chat, madeBy, refs, devices) are not in this type. */
@@ -314,6 +320,26 @@ const obj = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
 /** A string, or an object's `text`/`note`/`reason` (the shape of wait and closeNote was never seen with a value). */
 const textOf = (v: unknown): string => (typeof v === 'string' ? v.trim() : str(obj(v).text) || str(obj(v).note) || str(obj(v).reason))
+
+/**
+ * Defensive parse of the bot's question comment: "<comment> <question>? - <opt> (recommended) (recommended) - <opt> ..."
+ * (options on their own `- ` lines, or all on one line once newlines are collapsed). Null when it does not match:
+ * the lead must end with "?" and there must be at least two non-empty options.
+ */
+export function parseAskComment(text: string): AskComment | null {
+  const multiline = /\n[ \t]*[-•][ \t]+/.test(text)
+  const parts = multiline ? text.split(/\n[ \t]*[-•][ \t]+/) : text.split(/\s-\s+/)
+  if (parts.length < 3) return null
+  const lead = parts[0].replace(/\s+/g, ' ').trim()
+  if (!lead.endsWith('?')) return null
+  const options: AskComment['options'] = []
+  for (const raw of parts.slice(1)) {
+    const label = raw.replace(/\(recommended\)/gi, '').replace(/\s+/g, ' ').trim()
+    if (!label) return null
+    options.push({ label, recommended: /\(recommended\)/i.test(raw) })
+  }
+  return { lead, options }
+}
 
 const EDITABLE = ['title', 'doneMeans', 'description'] as const
 
@@ -339,7 +365,8 @@ function parseEvent(raw: unknown): TaskEvent | null {
     case 'commented': {
       const text = str(data.text)
       if (!text) return null
-      return { id, at: e.at, actor, what: { kind: 'commented', text, answered: typeof data.answers === 'string' && data.answers !== '' } }
+      const ask = parseAskComment(text)
+      return { id, at: e.at, actor, what: { kind: 'commented', text, answered: typeof data.answers === 'string' && data.answers !== '', ...(ask ? { ask } : {}) } }
     }
     case 'edited': {
       const fields = obj(data.fields)
@@ -352,6 +379,42 @@ function parseEvent(raw: unknown): TaskEvent | null {
     default:
       return null // an event kind this bridge does not know is never shown
   }
+}
+
+/**
+ * The events plus one "worker started" entry per link (at `startedAt`) and a "worker done" entry
+ * (at `settledAt`, with state and `report.subject`; never the report body), sorted by time (events
+ * first on a tie). A `linked` event whose dispatch refs match a link is not shown on its own: the
+ * "worker started" entry stands for it. Refs are read here for that match only and never kept.
+ * Entry ids (`ws<i>`, `wd<i>`) are synthetic and stay valid as paging anchors.
+ */
+function mergeWorkers(rawLinks: unknown[], rawEvents: unknown[]): TaskEvent[] {
+  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+  // One rule for both: a dispatch link with a title and a finite startedAt gets a "worker started" entry and replaces its `linked` event.
+  const starts = (l: Record<string, unknown>) => str(l.kind) === 'dispatch' && !!str(l.title) && ok(l.startedAt)
+  const refs = new Set<string>()
+  for (const raw of rawLinks) {
+    const l = obj(raw)
+    if (!starts(l)) continue
+    for (const r of [str(l.ref), str(l.latest)]) if (r) refs.add(`dispatch:${r}`)
+  }
+  const events = rawEvents
+    .map((raw) => {
+      const e = obj(raw)
+      if (e.kind !== 'linked' || !Array.isArray(obj(e.data).links)) return raw
+      const rest = (obj(e.data).links as unknown[]).filter((x) => !(typeof x === 'string' && refs.has(x)))
+      return { ...e, data: { ...obj(e.data), links: rest } }
+    })
+    .map(parseEvent)
+    .filter((e): e is TaskEvent => e !== null)
+  const workers: TaskEvent[] = []
+  rawLinks.forEach((raw, i) => {
+    const l = obj(raw)
+    if (str(l.kind) !== 'dispatch' || !str(l.title)) return
+    if (ok(l.startedAt)) workers.push({ id: `ws${i}`, at: l.startedAt, actor: 'other', what: { kind: 'workerStarted', title: str(l.title) } })
+    if (ok(l.settledAt)) workers.push({ id: `wd${i}`, at: l.settledAt, actor: 'other', what: { kind: 'workerDone', state: str(l.state), subject: str(obj(l.report).subject) } })
+  })
+  return [...events, ...workers].map((e, i) => ({ e, i })).sort((a, b) => a.e.at - b.e.at || a.i - b.i).map((x) => x.e)
 }
 
 /**
@@ -370,6 +433,7 @@ export function parseTaskDetail(result: unknown): { detail: TaskDetail; ownerBot
       .map((x) => ({ label: str(obj(x).label), recommended: obj(x).recommended === true }))
       .filter((x) => x.label)
   }))
+  const rawLinks = Array.isArray(item.links) ? item.links : []
   const qText = str(q.gist) || str(q.text) || questionString
   const detail: TaskDetail = {
     number: item.number,
@@ -383,7 +447,7 @@ export function parseTaskDetail(result: unknown): { detail: TaskDetail; ownerBot
     links: (Array.isArray(item.links) ? item.links : [])
       .map((l) => ({ title: str(obj(l).title), state: str(obj(l).state), agent: str(obj(l).agent) }))
       .filter((l) => l.title),
-    events: (Array.isArray(r.events) ? r.events : []).map(parseEvent).filter((e): e is TaskEvent => e !== null)
+    events: mergeWorkers(rawLinks, Array.isArray(r.events) ? r.events : [])
   }
   return { detail, ownerBotId: str(obj(item.owner).botId), ownerBotName: str(obj(item.owner).name) }
 }
@@ -426,13 +490,22 @@ function eventParts(e: TaskEvent, safe: (text: string, max: number) => string, l
         time,
         `🔗 ${w.linkKinds.map((k) => (k === 'dispatch' ? l.linkedWorker : k === 'pr' ? l.linkedPr : l.linkedOther(safe(k, 20)))).join(', ')}`
       ]
+    case 'workerStarted':
+      return [time, `🤖 ${l.workerStarted}: ${safe(w.title, max.note)}`]
+    case 'workerDone':
+      return [time, `🏁 ${l.workerDone}${w.state ? ` (${safe(w.state, 20)})` : ''}${w.subject ? `: ${safe(w.subject, max.note)}` : ''}`]
     case 'status':
       return [time, `🔄 ${st(w.from)} → ${st(w.to)}${w.note ? ` — ${safe(w.note, max.note)}` : ''}`]
     case 'commented':
-      return [time, `💬 ${who}${w.answered ? ` (${l.answered})` : ''}: ${safe(w.text, max.text)}`]
+      return [time, `💬 ${who}${w.answered ? ` (${l.answered})` : ''}: ${safe(w.ask ? w.ask.lead : w.text, max.text)}`]
     case 'edited':
       return [time, `✏️ ${w.changes.map((c) => `${l.fields[c.field]}: "${safe(c.from, max.field)}" → "${safe(c.to, max.field)}"`).join('; ')}`]
   }
+}
+
+/** Option labels of a question comment, one per entry, the recommended marker shown once (⭐, as in the summary). */
+function eventOptions(e: TaskEvent, safe: (text: string, max: number) => string): string[] {
+  return e.what.kind === 'commented' && e.what.ask ? e.what.ask.options.slice(0, MAX_OPTIONS * 2).map((o) => `${safe(o.label, 100)}${o.recommended ? ' ⭐' : ''}`) : []
 }
 
 const PLAIN_EVENT_MAX = { text: EVENT_TEXT_CHARS, note: 200, field: 60 }
@@ -440,7 +513,7 @@ const RICH_EVENT_MAX = { text: 1500, note: 400, field: 200 }
 
 function eventLine(e: TaskEvent, safe: (text: string, max: number) => string, l: DetailLabels): string {
   const [time, what] = eventParts(e, safe, l, PLAIN_EVENT_MAX)
-  return `${time} ${what}`
+  return [`${time} ${what}`, ...eventOptions(e, safe).map((o) => `   • ${o}`)].join('\n')
 }
 
 function summaryText(d: TaskDetail, safe: (text: string, max: number) => string, l: DetailLabels, compact: boolean): string {
@@ -590,7 +663,8 @@ export function detailView(
   // Rich
   const summaryRich = summaryBlocks(d, safe, l)
   const parts = d.events.map((e) => eventParts(e, safe, l, RICH_EVENT_MAX))
-  const richLengths = parts.map(([t, w]) => t.length + w.length + 1)
+  const richOpts = d.events.map((e) => eventOptions(e, safe))
+  const richLengths = parts.map(([t, w], i) => t.length + w.length + 1 + richOpts[i].reduce((a, o) => a + o.length + 1, 0))
   const richRoom = RICH_BUDGET - richChars(summaryRich) - 200
   const richWin = pickWindow(richLengths, anchor, d, richRoom)
   const blocks: RichBlock[] = [...summaryRich]
@@ -598,7 +672,17 @@ export function detailView(
     blocks.push(paragraph(l.noActivity))
   } else {
     blocks.push(heading(l.activity(richWin.lo + 1, richWin.a + 1, n), 5))
-    blocks.push(table(parts.slice(richWin.lo, richWin.a + 1).map(([time, what]) => [cell(time), cell(what)])))
+    // A table cell holds text only, so an event with options closes the table, shows its options as a list, and a new table continues.
+    let rows: RichTableCell[][] = []
+    for (let i = richWin.lo; i <= richWin.a; i++) {
+      rows.push([cell(parts[i][0]), cell(parts[i][1])])
+      if (richOpts[i].length) {
+        blocks.push(table(rows))
+        blocks.push(bulletList(richOpts[i]))
+        rows = []
+      }
+    }
+    if (rows.length) blocks.push(table(rows))
   }
   const richKeyboard = detailKeyboard(d, where, richLengths, richWin, richRoom, opts, labels)
 

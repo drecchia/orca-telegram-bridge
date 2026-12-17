@@ -1,5 +1,6 @@
 import { assert, test } from 'orca/testing'
 import {
+  parseAskComment,
   detailView,
   goneView,
   parseTaskDetail,
@@ -41,6 +42,8 @@ const labels: TasksLabels = {
     linkedWorker: 'worker linked',
     linkedPr: 'PR linked',
     linkedOther: (k) => `linked ${k}`,
+    workerStarted: 'worker started',
+    workerDone: 'worker done',
     actorBot: 'bot',
     actorOwner: 'owner',
     actorOther: 'someone',
@@ -540,4 +543,111 @@ test('rich detail: not shrunk to 4096 (1500-char comments, a 10-event window), a
   assert.equal(older.callback_data, 't:e:27:planned:0:e2')
   // and the plain keyboard (shorter window) differs
   assert.notEqual(v.keyboard.inline_keyboard.flat().find((b) => b.text === '‹ older')!.callback_data, older.callback_data)
+})
+
+// ---- question comments: options as a list (e351 of a real item) ----
+const E351 =
+  'Review found no severe problems.\n\nFix the 3 minor findings and merge into hd-test for live testing?\n   - Yes, fix, merge and update the plugin (recommended) (recommended)\n   - Merge as is, fix later\n   - Not yet'
+
+test('parseAskComment: multi-line and collapsed one-line forms, recommended once; no match = null', () => {
+  const want = {
+    lead: 'Review found no severe problems. Fix the 3 minor findings and merge into hd-test for live testing?',
+    options: [
+      { label: 'Yes, fix, merge and update the plugin', recommended: true },
+      { label: 'Merge as is, fix later', recommended: false },
+      { label: 'Not yet', recommended: false }
+    ]
+  }
+  assert.deepEqual(parseAskComment(E351), want)
+  assert.deepEqual(parseAskComment(E351.replace(/\n\s*/g, ' ')), want)
+  assert.equal(parseAskComment('Just a comment - with a dash.'), null)
+  assert.equal(parseAskComment('Statement. - a - b'), null) // no question
+  assert.equal(parseAskComment('Q? - only one'), null)
+  assert.equal(parseAskComment('Q? - a\n - '), null)
+})
+
+test('detail view: a question comment shows the question, then one option per line (plain and rich)', () => {
+  const { detail } = detailOf([ev(1, 'commented', { text: E351, ask: { x: 1 } }), ev(2, 'commented', { text: 'Plain - text' })])
+  const view = detailView(detail, null, { group: 'needs_you', page: 1 }, { redact }, labels)
+  const lines = view.text.split('\n')
+  const i = lines.findIndex((x) => x.includes('💬 bot: Review found'))
+  assert.ok(lines[i].endsWith('live testing?'))
+  assert.deepEqual(lines.slice(i + 1, i + 4), ['   • Yes, fix, merge and update the plugin ⭐', '   • Merge as is, fix later', '   • Not yet'])
+  assert.ok(!view.text.includes('(recommended)'))
+  assert.ok(lines.some((x) => x.endsWith('💬 bot: Plain - text')))
+  const types = view.rich!.blocks.map((b) => b.type)
+  const list = view.rich!.blocks.find((b) => b.type === 'list')
+  assert.ok(list && list.type === 'list' && list.items.length === 3)
+  assert.ok(types.filter((t) => t === 'table').length === 2)
+  const json = JSON.stringify(view.rich!.blocks)
+  assert.ok(!json.includes('(recommended)') && json.includes('Yes, fix, merge and update the plugin ⭐'))
+  assert.ok(fitsRichLimits(view.rich!.blocks))
+})
+
+// ---- Workers merged into the activity ----
+const wl = (extra: Record<string, unknown>) => ({
+  kind: 'dispatch', ref: 'ctx_aaa', latest: null, title: 'Review SECRET the code', state: 'completed', agent: 'claude', host: null, pr: null,
+  startedAt: at(3), settledAt: at(5), report: { subject: 'All good SECRET', body: 'REPORT BODY' }, ...extra
+})
+
+test('workers merge by time with the events; the matching linked event is shown once, as "worker started"', () => {
+  const { detail } = detailOf(
+    [ev(1, 'made', {}), ev(2, 'linked', { links: ['dispatch:ctx_aaa'] }), ev(4, 'commented', { text: 'Hi' }), ev(6, 'commented', { text: 'Later' })],
+    { links: [wl({}), wl({ ref: 'ctx_bbb', latest: 'ctx_bbb2', title: 'Second', startedAt: at(7), settledAt: undefined, state: 'working', report: undefined })] }
+  )
+  assert.deepEqual(detail.events.map((e) => e.what.kind), ['made', 'workerStarted', 'commented', 'workerDone', 'commented', 'workerStarted'])
+  const view = detailView(detail, null, { group: 'needs_you', page: 0 }, { redact }, labels)
+  const when = (n: number) => formatEventTime(at(n))
+  assert.deepEqual(view.text.split('\n').slice(-6), [
+    `${when(1)} 🆕 created`,
+    `${when(3)} 🤖 worker started: Review *** the code`,
+    `${when(4)} 💬 bot: Hi`,
+    `${when(5)} 🏁 worker done (completed): All good ***`,
+    `${when(6)} 💬 bot: Later`,
+    `${when(7)} 🤖 worker started: Second`
+  ])
+  assert.ok(!view.text.includes('worker linked'))
+  for (const secret of ['ctx_', 'REPORT', 'SECRET']) assert.ok(!view.text.includes(secret), secret)
+  assert.ok(!JSON.stringify(view.rich).includes('ctx_'))
+  assert.match(view.text, /Activity 1-6 of 6/)
+  // An unmatched linked event (other ref) stays; so does one whose link has no startedAt.
+  const keep = detailOf([ev(1, 'linked', { links: ['dispatch:ctx_zzz', 'dispatch:ctx_aaa'] })], { links: [wl({})] }).detail
+  assert.deepEqual(keep.events.map((e) => e.what.kind), ['linked', 'workerStarted', 'workerDone'])
+  const nostart = detailOf([ev(1, 'linked', { links: ['dispatch:ctx_aaa'] })], { links: [wl({ startedAt: undefined, settledAt: undefined })] }).detail
+  assert.deepEqual(nostart.events.map((e) => e.what.kind), ['linked'])
+})
+
+test('a worker without settledAt has only a started entry; no links means no worker entries; a tie keeps events first', () => {
+  const running = detailOf([], { links: [wl({ settledAt: null, state: 'working' })] }).detail
+  assert.deepEqual(running.events.map((e) => e.what.kind), ['workerStarted'])
+  assert.deepEqual(detailOf([ev(1, 'made', {})], { links: [] }).detail.events.map((e) => e.what.kind), ['made'])
+  assert.deepEqual(detailOf([ev(1, 'made', {})], { links: undefined }).detail.events.map((e) => e.what.kind), ['made'])
+  const tie = detailOf([ev(3, 'commented', { text: 'x' })], { links: [wl({})] }).detail
+  assert.deepEqual(tie.events.map((e) => e.what.kind), ['commented', 'workerStarted', 'workerDone'])
+  // No subject: just the state.
+  const bare = detailOf([], { links: [wl({ report: null })] }).detail
+  const text = detailView(bare, null, { group: 'needs_you', page: 0 }, { redact }, labels).text
+  assert.ok(text.endsWith('🏁 worker done (completed)'))
+})
+
+test('the 10-entry window counts merged entries and pages over them by synthetic ids', () => {
+  const events = Array.from({ length: 9 }, (_, i) => ev(i * 2 + 1, 'commented', { text: `c${i}` }))
+  const { detail } = detailOf(events, { links: [wl({ startedAt: at(2), settledAt: at(4) })] })
+  assert.equal(detail.events.length, 11)
+  const latest = detailView(detail, null, { group: 'needs_you', page: 0 }, { redact }, labels)
+  assert.match(latest.text, /Activity 2-11 of 11/)
+  const older = latest.keyboard.inline_keyboard.flat().find((b) => b.text === labels.detail.older)!
+  assert.match(older.callback_data, /^t:e:27:needs_you:0:[A-Za-z0-9_-]{1,12}$/)
+  assert.ok(!latest.rich.blocks.some((b) => JSON.stringify(b).includes('ctx_')))
+  const anchored = detailView(detail, 'ws0', { group: 'needs_you', page: 0 }, { redact }, labels)
+  assert.match(anchored.text, /worker started: Review \*\*\* the code/)
+})
+
+test('workers: only dispatch links with a title count, and a non-finite startedAt neither shows nor hides the linked event', () => {
+  const pr = detailOf([], { links: [wl({ kind: 'pr', startedAt: at(3), settledAt: at(4) })] }).detail
+  assert.deepEqual(pr.events, [])
+  const bad = detailOf([ev(1, 'linked', { links: ['dispatch:ctx_aaa'] })], { links: [wl({ startedAt: 'x', settledAt: null })] }).detail
+  assert.deepEqual(bad.events.map((e) => e.what.kind), ['linked'])
+  const inf = detailOf([ev(1, 'linked', { links: ['dispatch:ctx_aaa'] })], { links: [wl({ startedAt: Infinity, settledAt: NaN })] }).detail
+  assert.deepEqual(inf.events.map((e) => e.what.kind), ['linked'])
 })
