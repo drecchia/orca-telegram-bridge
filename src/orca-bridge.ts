@@ -5,7 +5,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { BotSummary, GroupReply } from './protocol'
-import { parseBotItemPage, type BotItemPage } from './tasks-format'
+import { parseBotItemPage, parseTaskDetail, type BotItemPage, type TaskDetail } from './tasks-format'
 
 export type OrcaChatSummary = {
   id: string
@@ -53,6 +53,9 @@ export interface OrcaCliRunner {
   runAutomation(id: string): Promise<void>
   // `orca bot item list`: counts per status plus one page of items (number, title, status, question only).
   listBotItems(botName: string, options?: { status?: string; all?: boolean; limit?: number; cursor?: string }): Promise<BotItemPage>
+  // `orca bot item show <number>`: one task's detail through the whitelist, with the owning bot's id for
+  // the caller's owner check (never shown). Null when the answer has no item.
+  showBotItem(number: number): Promise<{ detail: TaskDetail; ownerBotId: string; ownerBotName: string } | null>
   openPanel(pluginKey: string, panelId: string): Promise<void>
   listPlugins(): Promise<OrcaPluginSummary[]>
   sendToBot(params: {
@@ -466,6 +469,10 @@ export function createOrcaCliRunner(): OrcaCliRunner {
       if (options.limit) args.push('--limit', String(options.limit))
       if (options.cursor) args.push('--cursor', options.cursor)
       return parseBotItemPage(await runOrcaJson<unknown>([...args, '--json']))
+    },
+    async showBotItem(number) {
+      if (!Number.isSafeInteger(number) || number < 0) throw new Error('Invalid task number')
+      return parseTaskDetail(await runOrcaJson<unknown>(['bot', 'item', 'show', String(number), '--json']))
     },
     async listAutomations() {
       const result = await runOrcaJson<{

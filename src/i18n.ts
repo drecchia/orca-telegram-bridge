@@ -2,6 +2,8 @@
 // Log entries stay English; only what the Telegram user reads is translated here. The panel has its
 // own catalog in panel-i18n.ts, in Orca's UI language.
 
+import type { DetailLabels } from './tasks-format'
+
 export type ReplyLanguage = 'en' | 'pt-BR' | 'es' | 'zh-CN'
 
 export const REPLY_LANGUAGES: ReplyLanguage[] = ['en', 'pt-BR', 'es', 'zh-CN']
@@ -48,6 +50,7 @@ export type TasksTexts = {
   // One plain line for roles that may not see technical detail; the other carries the redacted cause.
   failed: string
   failedDetail: (detail: string) => string
+  detail: DetailLabels
 }
 
 export type HelpInfo = {
@@ -245,7 +248,7 @@ const en: Messages = {
           '/rename <new title> - Rename the bound chat',
           '/sync [on|off] - Turn Orca -> Telegram sync on or off',
           '/automations - List and run automations',
-          "/tasks - Browse the Orca bot's tasks by status",
+          "/tasks - Browse the Orca bot's tasks by status; tap a number for its detail",
           '/run <id> - Run an automation now',
           '/status - Show connection and chat status'
         ],
@@ -304,7 +307,25 @@ const en: Messages = {
     empty: 'No tasks yet. 🎉',
     groupEmpty: 'Nothing here.',
     failed: 'Could not get the tasks right now. Try again later.',
-    failedDetail: (detail) => `Could not get the tasks: ${detail}`
+    failedDetail: (detail) => `Could not get the tasks: ${detail}`,
+    detail: {
+      older: '‹ older',
+      newer: 'newer ›',
+      refresh: '🔄 Refresh',
+      gone: 'That task is not available anymore.',
+      noActivity: 'No activity yet.',
+      activity: (from, to, total) => `Activity ${from}–${to} of ${total}`,
+      status: { needs_you: 'Needs you', in_progress: 'In progress', waiting: 'Waiting', planned: 'Planned', done: 'Done', canceled: 'Canceled' },
+      created: 'created',
+      linkedWorker: 'worker linked',
+      linkedPr: 'PR linked',
+      linkedOther: (kind) => `linked ${kind}`,
+      actorBot: 'bot',
+      actorOwner: 'owner',
+      actorOther: 'someone',
+      answered: 'answer',
+      fields: { title: 'title', doneMeans: 'done means', description: 'description' }
+    }
   },
   runUsage: 'Usage: /run <automationId> (see the IDs with /automations, or tap a button there to run one)',
   automationTriggered: (automationId) => `Automation started: ${automationId}`,
@@ -387,7 +408,7 @@ const ptBR: Messages = {
           '/rename <novo título> - Renomear a conversa vinculada',
           '/sync [on|off] - Ativar ou desativar a sincronização Orca -> Telegram',
           '/automations - Listar e executar automações',
-          '/tasks - Ver as tarefas do bot Orca por status',
+          '/tasks - Ver as tarefas do bot Orca por status; toque no número para ver o detalhe',
           '/run <id> - Executar uma automação agora',
           '/status - Ver o status da conexão e da conversa'
         ],
@@ -446,7 +467,25 @@ const ptBR: Messages = {
     empty: 'Nenhuma tarefa por enquanto. 🎉',
     groupEmpty: 'Nada aqui.',
     failed: 'Não foi possível obter as tarefas agora. Tente novamente mais tarde.',
-    failedDetail: (detail) => `Não foi possível obter as tarefas: ${detail}`
+    failedDetail: (detail) => `Não foi possível obter as tarefas: ${detail}`,
+    detail: {
+      older: '‹ anteriores',
+      newer: 'recentes ›',
+      refresh: '🔄 Atualizar',
+      gone: 'Essa tarefa não está mais disponível.',
+      noActivity: 'Ainda sem atividade.',
+      activity: (from, to, total) => `Atividade ${from}–${to} de ${total}`,
+      status: { needs_you: 'Precisa de você', in_progress: 'Em andamento', waiting: 'Aguardando', planned: 'Planejada', done: 'Concluída', canceled: 'Cancelada' },
+      created: 'criada',
+      linkedWorker: 'worker vinculado',
+      linkedPr: 'PR vinculado',
+      linkedOther: (kind) => `vinculado ${kind}`,
+      actorBot: 'bot',
+      actorOwner: 'dono',
+      actorOther: 'alguém',
+      answered: 'resposta',
+      fields: { title: 'título', doneMeans: 'critério de conclusão', description: 'descrição' }
+    }
   },
   runUsage: 'Uso: /run <automationId> (veja os IDs com /automations ou toque em um botão de lá para executar)',
   automationTriggered: (automationId) => `Automação iniciada: ${automationId}`,
@@ -528,7 +567,7 @@ const es: Messages = {
           '/rename <nuevo título> - Renombrar la conversación vinculada',
           '/sync [on|off] - Activar o desactivar la sincronización Orca -> Telegram',
           '/automations - Listar y ejecutar automatizaciones',
-          '/tasks - Ver las tareas del bot de Orca por estado',
+          '/tasks - Ver las tareas del bot de Orca por estado; toca el número para ver el detalle',
           '/run <id> - Ejecutar una automatización ahora',
           '/status - Ver el estado de la conexión y de la conversación'
         ],
@@ -587,7 +626,25 @@ const es: Messages = {
     empty: 'Aún no hay tareas. 🎉',
     groupEmpty: 'No hay nada aquí.',
     failed: 'No se pudieron obtener las tareas ahora. Inténtalo más tarde.',
-    failedDetail: (detail) => `No se pudieron obtener las tareas: ${detail}`
+    failedDetail: (detail) => `No se pudieron obtener las tareas: ${detail}`,
+    detail: {
+      older: '‹ anteriores',
+      newer: 'recientes ›',
+      refresh: '🔄 Actualizar',
+      gone: 'Esa tarea ya no está disponible.',
+      noActivity: 'Aún no hay actividad.',
+      activity: (from, to, total) => `Actividad ${from}–${to} de ${total}`,
+      status: { needs_you: 'Te necesita', in_progress: 'En curso', waiting: 'En espera', planned: 'Planificada', done: 'Hecha', canceled: 'Cancelada' },
+      created: 'creada',
+      linkedWorker: 'worker vinculado',
+      linkedPr: 'PR vinculado',
+      linkedOther: (kind) => `vinculado ${kind}`,
+      actorBot: 'bot',
+      actorOwner: 'dueño',
+      actorOther: 'alguien',
+      answered: 'respuesta',
+      fields: { title: 'título', doneMeans: 'criterio de cierre', description: 'descripción' }
+    }
   },
   runUsage: 'Uso: /run <automationId> (mira los IDs con /automations o toca un botón allí para ejecutarla)',
   automationTriggered: (automationId) => `Automatización iniciada: ${automationId}`,
@@ -668,7 +725,7 @@ const zhCN: Messages = {
           '/rename <新标题> - 重命名当前绑定的会话',
           '/sync [on|off] - 开关 Orca 端消息双向同步',
           '/automations - 查看并触发自动化任务',
-          '/tasks - 按状态查看 Orca 机器人的任务',
+          '/tasks - 按状态查看 Orca 机器人的任务；点编号查看详情',
           '/run <id> - 立即执行指定自动化任务',
           '/status - 查看连接与会话状态'
         ],
@@ -727,7 +784,25 @@ const zhCN: Messages = {
     empty: '暂时没有任务。🎉',
     groupEmpty: '这里没有任务。',
     failed: '现在无法获取任务，请稍后再试。',
-    failedDetail: (detail) => `获取任务失败：${detail}`
+    failedDetail: (detail) => `获取任务失败：${detail}`,
+    detail: {
+      older: '‹ 更早',
+      newer: '更新 ›',
+      refresh: '🔄 刷新',
+      gone: '该任务已不可用。',
+      noActivity: '暂无动态。',
+      activity: (from, to, total) => `动态 ${from}–${to} / 共 ${total}`,
+      status: { needs_you: '需要你', in_progress: '进行中', waiting: '等待中', planned: '已计划', done: '已完成', canceled: '已取消' },
+      created: '已创建',
+      linkedWorker: '已关联 worker',
+      linkedPr: '已关联 PR',
+      linkedOther: (kind) => `已关联 ${kind}`,
+      actorBot: '机器人',
+      actorOwner: '所有者',
+      actorOther: '其他人',
+      answered: '回答',
+      fields: { title: '标题', doneMeans: '完成标准', description: '描述' }
+    }
   },
   runUsage: '用法：/run <automationId>（可先用 /automations 查看任务 ID 或直接点击按钮运行）',
   automationTriggered: (automationId) => `已触发自动化任务：${automationId}`,

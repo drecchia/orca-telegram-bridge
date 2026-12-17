@@ -1,13 +1,13 @@
 # SPEC: /tasks — browse the Orca bot's tasks (items) from Telegram
 
 **Date:** 2026-12-15
-**Status:** implemented on branch feat/tasks-command. Owner decisions: inline keyboard only, no cache and no server-side state, no arguments; new role permission `tasks`; Member sees number + title only; Full access also sees the `question` of Needs you items.
+**Status:** implemented on branch feat/tasks-command. Owner decisions: inline keyboard only, no cache and no server-side state, no arguments; new role permission `tasks`; Member sees number + title only; Full access also sees the `question` of Needs you items. **Superseded by SPEC-task-detail.md rev 2: one tier, everyone with `tasks` sees the same, and the list is numbered with a button grid.**
 
 ## What it does
 `/tasks` (aliases `/items`, `/todo`; only `/tasks` is in the `/` menu) shows the tasks Orca tracks for the bridge's Orca bot (`orca bot item …`), grouped by status, as an inline keyboard that edits one message.
 
 - **Level 1 (overview):** one message with one button per non-empty category, with its count: `🔴 Needs you (2)`, `🟡 In progress (3)`, `⏳ Waiting (1)`, `📋 Planned (4)`, `✅ Closed (25)`, and `❔ Other (n)` only when needed. Counts come from the `counts` field of `orca bot item list --bot <bot> --json`. No tasks at all: one friendly line, no buttons.
-- **Level 2 (category):** tap a category: the same message becomes the task list of that category, 10 per page, with `‹` `›` buttons (only where there is a previous/next page) and `‹ Back` to level 1. A page line shows `page 2/3`.
+- **Level 2 (category):** tap a category: the same message becomes the task list of that category, 5 per page, with `‹` `›` buttons (only where there is a previous/next page) and `‹ Back` to level 1. A page line shows `page 2/3`.
 - Switching level or page is `editMessageText` on the same message (buttons included). A tap that changes nothing (Telegram "message is not modified") counts as success: the tap is answered, nothing is logged or reported; any other edit failure is reported like a CLI failure.
 
 ## Statuses (verified against real `orca bot item list --json`)
@@ -49,7 +49,7 @@
 
 ## Acceptance Criteria
 1. [x] `/tasks`, `/items`, `/todo` send the overview with one button per non-empty category and its count; the menu lists only `/tasks`, only for roles that have the permission.
-2. [x] A category button edits the same message into that category's titles, 10 per page, with working `‹` `›` and Back; out-of-range pages are clamped; more than 100 items are chained through `nextCursor`.
+2. [x] A category button edits the same message into that category's titles, 5 per page, with working `‹` `›` and Back; out-of-range pages are clamped; more than 100 items are chained through `nextCursor`.
 3. [x] Full access and the default Member have `tasks`; Stranger never; a Member saved before this release gets it once, and unchecking it afterwards sticks.
 4. [x] A role without `tasks` is refused for the commands and the buttons, and the CLI is not called.
 5. [x] Member sees number + title only; Full access also sees the truncated `question` on Needs you items; description, doneMeans, closeNote, links, chat, owner, uid and `wait` never appear.

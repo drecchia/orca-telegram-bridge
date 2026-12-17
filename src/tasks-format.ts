@@ -9,7 +9,7 @@ export type BotItemPage = { counts: Record<string, number>; items: BotItem[]; ne
 export const TASK_GROUPS = ['needs_you', 'in_progress', 'waiting', 'planned', 'closed', 'other'] as const
 export type TaskGroup = (typeof TASK_GROUPS)[number]
 
-export const TASKS_PAGE_SIZE = 10
+export const TASKS_PAGE_SIZE = 5
 export const TASK_TITLE_CHARS = 80
 export const TASK_QUESTION_CHARS = 120
 
@@ -65,6 +65,16 @@ export function groupCounts(counts: Record<string, number>): Record<TaskGroup, n
   return out
 }
 
+/** The short text of an item's question: `question` is an object `{gist, text, …}` in real answers (a string is tolerated). */
+function questionText(raw: unknown): string {
+  if (typeof raw === 'string') return raw.trim()
+  if (typeof raw === 'object' && raw !== null) {
+    const q = raw as Record<string, unknown>
+    for (const key of ['gist', 'text']) if (typeof q[key] === 'string' && (q[key] as string).trim()) return (q[key] as string).trim()
+  }
+  return ''
+}
+
 /**
  * Whitelist: reads only number, title, status and question of each item, and counts and nextCursor.
  * Whatever else the CLI sends (description, links, chat, owner, uid …) is dropped here.
@@ -86,23 +96,34 @@ export function parseBotItemPage(result: unknown): BotItemPage {
       number: i.number,
       title: i.title,
       status: typeof i.status === 'string' ? i.status : '',
-      ...(typeof i.question === 'string' && i.question.trim() ? { question: i.question } : {})
+      ...(questionText(i.question) ? { question: questionText(i.question) } : {})
     })
   }
   return { counts, items, nextCursor: typeof r.nextCursor === 'string' && r.nextCursor ? r.nextCursor : null }
 }
 
-export type TasksCallback = { kind: 'overview' } | { kind: 'group'; group: TaskGroup; page: number }
+export type TasksCallback =
+  | { kind: 'overview' }
+  | { kind: 'group'; group: TaskGroup; page: number }
+  // Level 3. `anchor` = the newest event to show (null = the latest window).
+  | { kind: 'detail'; number: number; group: TaskGroup; page: number; anchor: string | null }
+  | { kind: 'noop' }
 
 export const tasksOverviewData = 't:l'
+export const tasksNoopData = 't:n'
 export const tasksGroupData = (group: TaskGroup, page: number) => `t:s:${group}:${page}`
+export const tasksDetailData = (number: number, group: TaskGroup, page: number, anchor: string | null) =>
+  anchor ? `t:e:${number}:${group}:${page}:${anchor}` : `t:i:${number}:${group}:${page}`
 
 /** Null when the data is not a /tasks button, or malformed (an unknown group is not guessed). */
 export function parseTasksCallback(data: string): TasksCallback | null {
   if (data === tasksOverviewData) return { kind: 'overview' }
+  if (data === tasksNoopData) return { kind: 'noop' }
   const m = /^t:s:([a-z_]+):(\d{1,4})$/.exec(data)
-  if (!m || !(TASK_GROUPS as readonly string[]).includes(m[1])) return null
-  return { kind: 'group', group: m[1] as TaskGroup, page: Number(m[2]) }
+  if (m && (TASK_GROUPS as readonly string[]).includes(m[1])) return { kind: 'group', group: m[1] as TaskGroup, page: Number(m[2]) }
+  const d = /^t:([ie]):(\d{1,9}):([a-z_]+):(\d{1,4})(?::([A-Za-z0-9_-]{1,12}))?$/.exec(data)
+  if (!d || !(TASK_GROUPS as readonly string[]).includes(d[3]) || (d[1] === 'e') !== (d[5] !== undefined)) return null
+  return { kind: 'detail', number: Number(d[2]), group: d[3] as TaskGroup, page: Number(d[4]), anchor: d[5] ?? null }
 }
 
 export type TasksLabels = {
@@ -112,6 +133,26 @@ export type TasksLabels = {
   back: string
   empty: string
   groupEmpty: string
+  detail: DetailLabels
+}
+
+export type DetailLabels = {
+  older: string
+  newer: string
+  refresh: string
+  gone: string
+  noActivity: string
+  activity: (from: number, to: number, total: number) => string
+  status: Record<'needs_you' | 'in_progress' | 'waiting' | 'planned' | 'done' | 'canceled', string>
+  created: string
+  linkedWorker: string
+  linkedPr: string
+  linkedOther: (kind: string) => string
+  actorBot: string
+  actorOwner: string
+  actorOther: string
+  answered: string
+  fields: Record<'title' | 'doneMeans' | 'description', string>
 }
 
 export type Keyboard = { inline_keyboard: { text: string; callback_data: string }[][] }
@@ -139,15 +180,19 @@ export function itemsOfGroup(group: TaskGroup, items: BotItem[]): BotItem[] {
   return group === 'other' ? items.filter((i) => groupOfStatus(i.status) === 'other') : items
 }
 
+const TASK_LINE_CHARS = 300
+const BUTTONS_PER_ROW = 5
+
 /**
- * One page of one group. `redact` is the bridge's secret masker. Only number and title are shown,
- * plus the question of a Needs you item when `showQuestion`. A page past the end is clamped.
+ * One page of one group: numbered text lines (`1. #31 Title`, the question's gist under a Needs you
+ * item), a numbered button grid (5 per row) that opens the detail, then `‹ page n/m ›` and Back.
+ * `redact` is the bridge's secret masker. A page past the end is clamped.
  */
 export function groupView(
   group: TaskGroup,
   items: BotItem[],
   page: number,
-  opts: { showQuestion: boolean; redact: (text: string) => string },
+  opts: { redact: (text: string) => string },
   labels: TasksLabels
 ): { text: string; keyboard: Keyboard } {
   const back = [{ text: labels.back, callback_data: tasksOverviewData }]
@@ -156,19 +201,261 @@ export function groupView(
   }
   const pages = Math.ceil(items.length / TASKS_PAGE_SIZE)
   const current = Math.min(Math.max(0, page), pages - 1)
-  const lines = items.slice(current * TASKS_PAGE_SIZE, (current + 1) * TASKS_PAGE_SIZE).map((item) => {
-    const line = `• #${item.number} ${clip(opts.redact(item.title), TASK_TITLE_CHARS)}`
-    if (opts.showQuestion && group === 'needs_you' && item.question) {
-      return `${line}\n  ❓ ${clip(opts.redact(item.question), TASK_QUESTION_CHARS)}`
-    }
-    return line
+  const shown = items.slice(current * TASKS_PAGE_SIZE, (current + 1) * TASKS_PAGE_SIZE)
+  // up to 5 titles of 300 chars plus 5 questions would pass Telegram's 4096: share a budget per line.
+  const withQuestion = group === 'needs_you'
+  const titleMax = Math.max(40, Math.min(TASK_LINE_CHARS, Math.floor(DETAIL_BUDGET / shown.length) - 20 - (withQuestion ? TASK_QUESTION_CHARS + 6 : 0)))
+  const lines = shown.map((item, n) => {
+    const line = `${n + 1}. #${item.number} ${clip(opts.redact(item.title), titleMax)}`
+    return withQuestion && item.question ? `${line}\n   ❓ ${clip(opts.redact(item.question), TASK_QUESTION_CHARS)}` : line
+  })
+  const grid: Keyboard['inline_keyboard'] = []
+  shown.forEach((item, n) => {
+    if (n % BUTTONS_PER_ROW === 0) grid.push([])
+    grid[grid.length - 1].push({ text: String(n + 1), callback_data: tasksDetailData(item.number, group, current, null) })
   })
   const nav: Keyboard['inline_keyboard'][number] = []
-  if (current > 0) nav.push({ text: '‹', callback_data: tasksGroupData(group, current - 1) })
-  if (current < pages - 1) nav.push({ text: '›', callback_data: tasksGroupData(group, current + 1) })
+  if (pages > 1) {
+    if (current > 0) nav.push({ text: '‹', callback_data: tasksGroupData(group, current - 1) })
+    nav.push({ text: labels.page(current + 1, pages), callback_data: tasksNoopData })
+    if (current < pages - 1) nav.push({ text: '›', callback_data: tasksGroupData(group, current + 1) })
+  }
   const header = `${GROUP_ICON[group]} ${labels.groups[group]} (${items.length})${pages > 1 ? ` · ${labels.page(current + 1, pages)}` : ''}`
+  const text = `${header}\n\n${lines.join('\n')}`
   return {
-    text: `${header}\n\n${lines.join('\n')}`,
-    keyboard: { inline_keyboard: [...(nav.length ? [nav] : []), back] }
+    text: text.length > DETAIL_HARD_LIMIT ? `${text.slice(0, DETAIL_HARD_LIMIT - 1)}…` : text,
+    keyboard: { inline_keyboard: [...grid, ...(nav.length ? [nav] : []), back] }
+  }
+}
+
+// ---- Level 3: one task's detail ----
+
+export type TaskDecision = { question: string; replies: { label: string; recommended: boolean }[] }
+export type TaskEvent = {
+  id: string
+  at: number
+  actor: 'bot' | 'owner' | 'other'
+  what:
+    | { kind: 'made' }
+    | { kind: 'linked'; linkKinds: string[] }
+    | { kind: 'status'; from: string; to: string; note?: string }
+    | { kind: 'commented'; text: string; answered: boolean }
+    | { kind: 'edited'; changes: { field: 'title' | 'doneMeans' | 'description'; from: string; to: string }[] }
+}
+/** Everything the detail may show. Internal ids (uid, bot, chat, madeBy, refs, devices) are not in this type. */
+export type TaskDetail = {
+  number: number
+  title: string
+  status: string
+  description?: string
+  doneMeans?: string
+  wait?: string
+  closeNote?: string
+  question?: { text: string; decisions: TaskDecision[] }
+  links: { title: string; state: string; agent: string }[]
+  events: TaskEvent[]
+}
+
+const obj = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
+const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+/** A string, or an object's `text`/`note`/`reason` (the shape of wait and closeNote was never seen with a value). */
+const textOf = (v: unknown): string => (typeof v === 'string' ? v.trim() : str(obj(v).text) || str(obj(v).note) || str(obj(v).reason))
+
+const EDITABLE = ['title', 'doneMeans', 'description'] as const
+
+function parseEvent(raw: unknown): TaskEvent | null {
+  const e = obj(raw)
+  const id = str(e.id)
+  if (!/^[A-Za-z0-9_-]{1,12}$/.test(id) || typeof e.at !== 'number' || !Number.isFinite(e.at)) return null
+  const actorKind = str(obj(e.actor).kind)
+  const actor = actorKind === 'bot' ? 'bot' : actorKind === 'owner' ? 'owner' : 'other'
+  const data = obj(e.data)
+  switch (e.kind) {
+    case 'made':
+      return { id, at: e.at, actor, what: { kind: 'made' } }
+    case 'linked': {
+      const linkKinds = (Array.isArray(data.links) ? data.links : []).map((l) => (typeof l === 'string' ? l.split(':')[0] : '')).filter(Boolean)
+      if (linkKinds.length === 0) return null
+      return { id, at: e.at, actor, what: { kind: 'linked', linkKinds } }
+    }
+    case 'status': {
+      const note = str(data.note)
+      return { id, at: e.at, actor, what: { kind: 'status', from: str(data.from), to: str(data.to), ...(note ? { note } : {}) } }
+    }
+    case 'commented': {
+      const text = str(data.text)
+      if (!text) return null
+      return { id, at: e.at, actor, what: { kind: 'commented', text, answered: typeof data.answers === 'string' && data.answers !== '' } }
+    }
+    case 'edited': {
+      const fields = obj(data.fields)
+      const changes = EDITABLE.flatMap((field) => {
+        const c = obj(fields[field])
+        return typeof c.from === 'string' || typeof c.to === 'string' ? [{ field, from: str(c.from), to: str(c.to) }] : []
+      })
+      return changes.length ? { id, at: e.at, actor, what: { kind: 'edited', changes } } : null
+    }
+    default:
+      return null // an event kind this bridge does not know is never shown
+  }
+}
+
+/**
+ * Whitelist for `orca bot item show --json`: a new object is built from named fields only.
+ * `ownerBotId` and `ownerBotName` are returned apart, for the owner check; never part of what is shown.
+ */
+export function parseTaskDetail(result: unknown): { detail: TaskDetail; ownerBotId: string; ownerBotName: string } | null {
+  const r = obj(result)
+  const item = obj(r.item)
+  if (typeof item.number !== 'number' || typeof item.title !== 'string') return null
+  const q = obj(item.question)
+  const questionString = typeof item.question === 'string' ? item.question.trim() : ''
+  const decisions: TaskDecision[] = (Array.isArray(q.decisions) ? q.decisions : []).map((d) => ({
+    question: str(obj(d).question),
+    replies: (Array.isArray(obj(d).replies) ? (obj(d).replies as unknown[]) : [])
+      .map((x) => ({ label: str(obj(x).label), recommended: obj(x).recommended === true }))
+      .filter((x) => x.label)
+  }))
+  const qText = str(q.gist) || str(q.text) || questionString
+  const detail: TaskDetail = {
+    number: item.number,
+    title: item.title,
+    status: str(item.status),
+    ...(textOf(item.description) ? { description: textOf(item.description) } : {}),
+    ...(textOf(item.doneMeans) ? { doneMeans: textOf(item.doneMeans) } : {}),
+    ...(textOf(item.wait) ? { wait: textOf(item.wait) } : {}),
+    ...(textOf(item.closeNote) ? { closeNote: textOf(item.closeNote) } : {}),
+    ...(qText || decisions.length ? { question: { text: qText, decisions } } : {}),
+    links: (Array.isArray(item.links) ? item.links : [])
+      .map((l) => ({ title: str(obj(l).title), state: str(obj(l).state), agent: str(obj(l).agent) }))
+      .filter((l) => l.title),
+    events: (Array.isArray(r.events) ? r.events : []).map(parseEvent).filter((e): e is TaskEvent => e !== null)
+  }
+  return { detail, ownerBotId: str(obj(item.owner).botId), ownerBotName: str(obj(item.owner).name) }
+}
+
+export const DETAIL_WINDOW = 10
+export const DETAIL_BUDGET = 3800
+const DETAIL_HARD_LIMIT = 4000
+const EVENT_TEXT_CHARS = 400
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+/** `MM-DD HH:mm` in the bridge machine's local time. */
+export function formatEventTime(at: number): string {
+  const d = new Date(at)
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+function statusLabel(status: string, l: DetailLabels): string {
+  const n = normalizeStatus(status) as keyof DetailLabels['status']
+  const icon = GROUP_ICON[groupOfStatus(status)]
+  return `${icon} ${l.status[n] ?? status.replace(/[_-]+/g, ' ')}`
+}
+
+function eventLine(e: TaskEvent, safe: (text: string, max: number) => string, l: DetailLabels): string {
+  const who = e.actor === 'bot' ? l.actorBot : e.actor === 'owner' ? l.actorOwner : l.actorOther
+  const time = formatEventTime(e.at)
+  const w = e.what
+  const st = (s: string) => l.status[normalizeStatus(s) as keyof DetailLabels['status']] ?? s.replace(/[_-]+/g, ' ')
+  switch (w.kind) {
+    case 'made':
+      return `${time} 🆕 ${l.created}`
+    case 'linked':
+      return `${time} 🔗 ${w.linkKinds
+        .map((k) => (k === 'dispatch' ? l.linkedWorker : k === 'pr' ? l.linkedPr : l.linkedOther(safe(k, 20))))
+        .join(', ')}`
+    case 'status':
+      return `${time} 🔄 ${st(w.from)} → ${st(w.to)}${w.note ? ` — ${safe(w.note, 200)}` : ''}`
+    case 'commented':
+      return `${time} 💬 ${who}${w.answered ? ` (${l.answered})` : ''}: ${safe(w.text, EVENT_TEXT_CHARS)}`
+    case 'edited':
+      return `${time} ✏️ ${w.changes.map((c) => `${l.fields[c.field]}: "${safe(c.from, 60)}" → "${safe(c.to, 60)}"`).join('; ')}`
+  }
+}
+
+function summaryText(d: TaskDetail, safe: (text: string, max: number) => string, l: DetailLabels, compact: boolean): string {
+  const k = compact ? 150 : 300
+  const out = [`#${d.number} ${safe(d.title, 200)}`, statusLabel(d.status, l)]
+  if (d.doneMeans) out.push(`🎯 ${safe(d.doneMeans, k)}`)
+  if (d.wait) out.push(`⏳ ${safe(d.wait, k)}`)
+  if (d.closeNote) out.push(`📝 ${safe(d.closeNote, k)}`)
+  if (d.description && !compact) out.push(`📄 ${safe(d.description, 400)}`)
+  for (const link of d.links.slice(0, 5)) {
+    out.push(`🔗 ${safe(link.title, 80)}${link.state ? ` — ${safe(link.state, 20)}` : ''}${link.agent ? ` (${safe(link.agent, 20)})` : ''}`)
+  }
+  if (d.question) {
+    if (d.question.text) out.push(`❓ ${safe(d.question.text, compact ? 200 : 500)}`)
+    for (const dec of d.question.decisions.slice(0, 3)) {
+      if (dec.question) out.push(`   ${safe(dec.question, 140)}`)
+      for (const r of dec.replies.slice(0, 8)) out.push(`   • ${safe(r.label, 60)}${r.recommended ? ' ⭐' : ''}`)
+    }
+  }
+  return out.join('\n')
+}
+
+/**
+ * The detail of one task, the same for everyone with `tasks`. `anchor` is the newest event of the
+ * window (null or unknown = the latest). Events are shown oldest first, newest last. The text
+ * stays under Telegram's limit: the oldest events drop out of a window that does not fit, and the
+ * `‹ older` / `newer ›` buttons, anchored on event ids, continue exactly where it stopped.
+ */
+export function detailView(
+  d: TaskDetail,
+  anchor: string | null,
+  where: { group: TaskGroup; page: number },
+  opts: { redact: (text: string) => string },
+  labels: TasksLabels
+): { text: string; keyboard: Keyboard } {
+  const l = labels.detail
+  // Redact the whole text first, then clip: a clip before redacting could leave a secret's prefix unmasked.
+  const safe = (text: string, max: number) => clip(opts.redact(text), max)
+  let summary = summaryText(d, safe, l, false)
+  if (summary.length > 2800) summary = summaryText(d, safe, l, true)
+  const lines = d.events.map((e) => eventLine(e, safe, l))
+  const n = d.events.length
+  const found = anchor ? d.events.findIndex((e) => e.id === anchor) : -1
+  const a = found >= 0 ? found : n - 1
+  const room = DETAIL_BUDGET - summary.length - 60 // the activity header
+  // First event of the window ending at `end`: at most 10, and short enough for the room left.
+  const startFor = (end: number): number => {
+    let lo = Math.max(0, end - DETAIL_WINDOW + 1)
+    let size = 0
+    for (let i = lo; i <= end; i++) size += lines[i].length + 1
+    while (lo < end && size > room) size -= lines[lo++].length + 1
+    return lo
+  }
+  const back = { text: labels.back, callback_data: tasksGroupData(where.group, where.page) }
+  const body: string[] = [summary, '']
+  const rows: Keyboard['inline_keyboard'] = []
+  if (n === 0) {
+    body.push(l.noActivity)
+  } else {
+    const lo = startFor(a)
+    body.push(l.activity(lo + 1, a + 1, n))
+    for (let i = lo; i <= a; i++) body.push(i === a && lines[i].length > Math.max(room, 200) ? clip(lines[i], Math.max(room, 200)) : lines[i])
+    const nav: Keyboard['inline_keyboard'][number] = []
+    if (lo > 0) nav.push({ text: l.older, callback_data: tasksDetailData(d.number, where.group, where.page, d.events[lo - 1].id) })
+    if (a < n - 1) {
+      // The newest anchor whose window still starts at or before the event after this one: no gap.
+      let next = Math.min(n - 1, a + DETAIL_WINDOW)
+      while (next > a + 1 && startFor(next) > a + 1) next--
+      nav.push({ text: l.newer, callback_data: tasksDetailData(d.number, where.group, where.page, next === n - 1 ? null : d.events[next].id) })
+    }
+    if (nav.length) rows.push(nav)
+  }
+  const refreshAnchor = n > 0 && a < n - 1 ? d.events[a].id : null
+  rows.push([{ text: l.refresh, callback_data: tasksDetailData(d.number, where.group, where.page, refreshAnchor) }, back])
+  let text = opts.redact(body.join('\n'))
+  if (text.length > DETAIL_HARD_LIMIT) text = `${text.slice(0, DETAIL_HARD_LIMIT - 1)}…`
+  return { text, keyboard: { inline_keyboard: rows } }
+}
+
+/** Shown when the task is gone, or belongs to another bot. */
+export function goneView(where: { group: TaskGroup; page: number }, labels: TasksLabels): { text: string; keyboard: Keyboard } {
+  return {
+    text: labels.detail.gone,
+    keyboard: { inline_keyboard: [[{ text: labels.back, callback_data: tasksGroupData(where.group, where.page) }]] }
   }
 }

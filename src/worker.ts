@@ -32,12 +32,15 @@ import {
 import { clipQuoted, telegramMessageContext } from './telegram-context'
 import {
   GROUP_CLI_STATUS,
+  detailView,
+  goneView,
   groupView,
   itemsOfGroup,
   overviewView,
   parseTasksCallback,
   type BotItem,
   type TaskGroup,
+  type TasksCallback,
   type TasksLabels
 } from './tasks-format'
 import {
@@ -864,6 +867,8 @@ function traceOrcaCli(cli: OrcaCliRunner, tracer: Tracer): OrcaCliRunner {
         () => cli.listBotItems(botName, options),
         (page) => `${page.items.length} item(s)`
       ),
+    showBotItem: (number) =>
+      trace(`orca bot item show ${number}`, () => cli.showBotItem(number), (shown) => (shown ? `${shown.detail.events.length} event(s)` : 'no item')),
     sendToBot: (params) =>
       trace(
         `orca orchestration send --to bot:${params.botName} --chat ${params.chatId}`,
@@ -3627,7 +3632,7 @@ export class BridgeRuntime {
     }
 
     if (data.startsWith('t:')) {
-      await this.handleTasksButton(token, cq, binding.botName, data)
+      await this.handleTasksButton(token, cq, binding.botName, binding.botId, data)
       return
     }
 
@@ -3696,10 +3701,29 @@ export class BridgeRuntime {
       : this.i18n.tasks.failed
   }
 
+  // Level 3: one task, read again on every tap. A task that is gone, or that another bot owns
+  // (`orca bot item show` is per computer, not per bot), is "not available"; its owner id is not shown.
+  private async tasksDetail(
+    bot: { id: string | undefined; name: string },
+    target: Extract<TasksCallback, { kind: 'detail' }>
+  ): Promise<{ text: string; keyboard?: TelegramInlineKeyboardMarkup }> {
+    const where = { group: target.group, page: target.page }
+    let shown: Awaited<ReturnType<OrcaCliRunner['showBotItem']>>
+    try {
+      shown = await this.deps.orcaCli.showBotItem(target.number)
+    } catch (err) {
+      if (err instanceof Error && /No item \d+|not.?found/i.test(err.message)) return goneView(where, this.tasksLabels())
+      throw err
+    }
+    if (!shown || shown.detail.number !== target.number || (bot.id ? shown.ownerBotId !== bot.id : shown.ownerBotName !== bot.name)) return goneView(where, this.tasksLabels())
+    return detailView(shown.detail, target.anchor, where, { redact: (text) => this.redact(text) }, this.tasksLabels())
+  }
+
   private async handleTasksButton(
     token: string,
     cq: TelegramCallbackQuery,
     botName: string,
+    botId: string | undefined,
     data: string
   ): Promise<void> {
     const msg = cq.message
@@ -3716,9 +3740,14 @@ export class BridgeRuntime {
           target.group,
           items,
           target.page,
-          { showQuestion: role.id === FULL_ROLE_ID, redact: (text) => this.redact(text) },
+          { redact: (text) => this.redact(text) },
           this.tasksLabels()
         )
+      } else if (target?.kind === 'detail') {
+        view = await this.tasksDetail({ id: botId, name: botName }, target)
+      } else if (target?.kind === 'noop') {
+        await this.safeAnswerCallbackQuery(token, cq.id)
+        return
       } else {
         view = await this.tasksOverview(botName)
       }

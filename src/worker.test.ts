@@ -6,6 +6,7 @@ import { assert, hostError, mockHost, mountWorker, test, type MockHost, type Tes
 import type { JsonValue } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { t } from './i18n'
+import { parseTaskDetail } from './tasks-format'
 import {
   computeTailHashes,
   DispatchTimeoutError,
@@ -69,6 +70,9 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
   const taskItems: { number: number; title: string; status: string; question?: string }[] = []
   // Every `orca bot item list` the bridge ran.
   const itemCalls: { botName: string; status?: string; all?: boolean; limit?: number; cursor?: string }[] = []
+  // Raw `orca bot item show --json` answers by task number (`{ item, events }`), and the numbers asked for.
+  const taskShows = new Map<number, unknown>()
+  const showCalls: number[] = []
   // Default-scope menus only: default language (what most tests count), and every menu with its
   // language in registeredMenus. Per-chat menus are in chatMenus, removed ones in deletedChatMenus.
   const registeredCommands: TelegramBotCommand[][] = []
@@ -284,6 +288,12 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
         nextCursor: start + limit < rows.length ? String(start + limit) : null
       }
     },
+    // A fake `orca bot item show`: the stored raw answer through the real whitelist, or a not_found error.
+    async showBotItem(number) {
+      showCalls.push(number)
+      if (!taskShows.has(number)) throw new Error(`No item ${number} on this computer. \`orca bot item list --all\` lists them.`)
+      return parseTaskDetail(taskShows.get(number))
+    },
     async openPanel(pluginKey, panelId) {
       openedPanels.push({ pluginKey, panelId })
     },
@@ -339,6 +349,8 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
     answeredCallbacks,
     itemCalls,
     taskItems,
+    taskShows,
+    showCalls,
     registeredCommands,
     registeredMenus,
     chatMenus,
@@ -6841,18 +6853,17 @@ test('/tasks, /items and /todo show one button per category with its count; Memb
     }
     assert.ok(deps.itemCalls.every((c) => c.botName === 'Assistant' && !c.status))
 
-    // Level 2 for Full access: the question shows. Same message edited, with buttons.
+    // Level 2 for Full access: numbered lines, the question, a numbered button. Same message edited.
     await within(controller.handleIncomingUpdate(buttonUpdate(10, 42, 42, 't:s:needs_you:0')), 'full category')
     const full = deps.editedMessages.at(-1)!
     assert.equal(full.messageId, 901)
-    assert.match(full.text, /• #1 Decide pricing\n {2}❓ Which tier\?/)
-    assert.deepEqual(full.replyMarkup?.inline_keyboard.flat().map((b) => b.callback_data), ['t:l'])
+    assert.match(full.text, /1\. #1 Decide pricing\n {3}❓ Which tier\?/)
+    assert.deepEqual(full.replyMarkup?.inline_keyboard.flat().map((b) => b.callback_data), ['t:i:1:needs_you:0', 't:l'])
     assert.deepEqual(deps.itemCalls.at(-1), { botName: 'Assistant', status: 'needs-you', limit: 100 })
 
-    // Member: titles only.
+    // Member: the same, one tier.
     await within(controller.handleIncomingUpdate(buttonUpdate(11, 43, 43, 't:s:needs_you:0')), 'member category')
-    assert.match(deps.editedMessages.at(-1)!.text, /• #1 Decide pricing$/)
-    assert.ok(!deps.editedMessages.at(-1)!.text.includes('Which tier'))
+    assert.equal(deps.editedMessages.at(-1)!.text, full.text)
 
     // Other uses --all and keeps only unknown statuses; Closed uses done,canceled; Back re-reads the counts.
     await within(controller.handleIncomingUpdate(buttonUpdate(12, 43, 43, 't:s:other:0')), 'other')
@@ -6866,19 +6877,23 @@ test('/tasks, /items and /todo show one button per category with its count; Memb
   })
 })
 
-test('/tasks pages through more than 100 items by chaining nextCursor, clamps the page, and names nothing but number and title', async () => {
+test('/tasks pages through more than 100 items by chaining nextCursor, clamps the page, and names nothing but number, title and question', async () => {
   const items = Array.from({ length: 230 }, (_, i) => taskItem(i + 1, `Task ${i + 1}`, 'planned', { description: 'PRIVATE DESCRIPTION' }))
   await withRoles({ allowedUserIds: '43', roleAssignments: { '43': 'member' } }, async (controller, deps) => {
     deps.taskItems.push(...items)
-    await within(controller.handleIncomingUpdate(buttonUpdate(1, 43, 43, 't:s:planned:22')), 'last page')
+    await within(controller.handleIncomingUpdate(buttonUpdate(1, 43, 43, 't:s:planned:45')), 'last page')
     assert.deepEqual(deps.itemCalls.map((c) => c.cursor), [undefined, '100', '200'])
     const edit = deps.editedMessages.at(-1)!
-    assert.match(edit.text, /\(230\) · page 23\/23/)
-    assert.deepEqual(edit.text.split('\n').filter((l) => l.startsWith('•')), ['• #221 Task 221', '• #222 Task 222', '• #223 Task 223', '• #224 Task 224', '• #225 Task 225', '• #226 Task 226', '• #227 Task 227', '• #228 Task 228', '• #229 Task 229', '• #230 Task 230'])
+    assert.match(edit.text, /\(230\) · page 46\/46/)
+    assert.deepEqual(edit.text.split('\n').filter((l) => /^\d+\./.test(l)), Array.from({ length: 5 }, (_, i) => `${i + 1}. #${226 + i} Task ${226 + i}`))
     await within(controller.handleIncomingUpdate(buttonUpdate(2, 43, 43, 't:s:planned:9999')), 'clamped')
-    assert.match(deps.editedMessages.at(-1)!.text, /page 23\/23/)
+    assert.match(deps.editedMessages.at(-1)!.text, /page 46\/46/)
     assert.ok(deps.editedMessages.every((e) => !e.text.includes('PRIVATE')))
-    assert.deepEqual(deps.editedMessages.at(-1)!.replyMarkup?.inline_keyboard.map((r) => r.map((b) => b.callback_data)), [['t:s:planned:21'], ['t:l']])
+    assert.deepEqual(deps.editedMessages.at(-1)!.replyMarkup?.inline_keyboard.map((r) => r.map((b) => b.callback_data)), [
+      ['t:i:226:planned:45', 't:i:227:planned:45', 't:i:228:planned:45', 't:i:229:planned:45', 't:i:230:planned:45'],
+      ['t:s:planned:44', 't:n'],
+      ['t:l']
+    ])
   })
 })
 
@@ -7007,4 +7022,99 @@ test('"message is not modified" on a /tasks edit counts as success; a real edit 
       }
     }
   )
+})
+
+// ---- /tasks level 3: task detail ----
+
+const showOf = (number: number, owner: { botId?: string; name: string }, extra: Record<string, unknown> = {}) => ({
+  item: {
+    uid: 'uid-secret',
+    number,
+    owner,
+    title: `Task ${number}`,
+    doneMeans: 'Done when green',
+    status: 'in_progress',
+    chat: { id: 'chat-secret-id', kind: 'chat', title: 't' },
+    madeBy: { botId: 'madeby-secret' },
+    question: null,
+    links: [{ kind: 'dispatch', ref: 'ctx_secretref', title: 'A worker', state: 'working', agent: 'claude', report: { body: 'REPORT BODY' } }],
+    ...extra
+  },
+  events: [
+    { id: 'e1', kind: 'made', actor: { kind: 'bot', botId: 'bot-1', chatId: 'chat-secret-id' }, data: { title: 'x' }, at: 1797380000000 },
+    { id: 'e2', kind: 'commented', actor: { kind: 'owner', device: 'device-secret-id' }, data: { text: 'Please use token 123456:TEST_TOKEN', requestId: 'r' }, at: 1797380060000 }
+  ]
+})
+
+test('task detail: the same for Member and Full, in private and in a group; no internal ids; token redacted; Back keeps the list page', async () => {
+  await withRoles({ allowedUserIds: '42, 43', roleAssignments: { '42': 'full', '43': 'member' } }, async (controller, deps) => {
+    deps.taskShows.set(7, showOf(7, { botId: 'bot-1', name: 'Assistant' }))
+    await within(controller.handleIncomingUpdate(buttonUpdate(1, 42, 42, 't:i:7:planned:2')), 'full')
+    const full = deps.editedMessages.at(-1)!
+    assert.equal(full.messageId, 901)
+    assert.match(full.text, /^#7 Task 7\n🟡 In progress\n🎯 Done when green\n🔗 A worker — working \(claude\)\n\nActivity 1–2 of 2\n/)
+    assert.match(full.text, /💬 owner: Please use token /)
+    for (const secret of ['TEST_TOKEN', 'uid-secret', 'chat-secret', 'madeby', 'ctx_secretref', 'REPORT', 'device-secret', 'bot-1']) assert.ok(!full.text.includes(secret), secret)
+    assert.deepEqual(full.replyMarkup?.inline_keyboard.map((r) => r.map((b) => b.callback_data)), [['t:i:7:planned:2', 't:s:planned:2']])
+    assert.deepEqual(deps.showCalls, [7])
+
+    await within(controller.handleIncomingUpdate(buttonUpdate(2, 43, 43, 't:i:7:planned:2')), 'member')
+    assert.equal(deps.editedMessages.at(-1)!.text, full.text)
+    await within(controller.handleIncomingUpdate(buttonUpdate(3, 43, GROUP_ID, 't:i:7:planned:2')), 'member in a group')
+    assert.equal(deps.editedMessages.at(-1)!.text, full.text)
+    // Refresh = the same data again, and a not-modified answer is fine.
+    await within(controller.handleIncomingUpdate(buttonUpdate(4, 43, 43, 't:e:7:planned:2:e1')), 'older anchor')
+    assert.ok(deps.editedMessages.at(-1)!.text.includes('Activity 1–1 of 2'))
+    assert.equal(deps.itemCalls.length, 0)
+  })
+})
+
+test('task detail: a missing task, or one owned by another bot, is "not available"; nothing of it is shown', async () => {
+  await withRoles({ allowedUserIds: '43', roleAssignments: { '43': 'member' } }, async (controller, deps) => {
+    deps.taskShows.set(8, showOf(8, { botId: 'bot-OTHER', name: 'Other bot' }, { title: 'Other bot private title' }))
+    await within(controller.handleIncomingUpdate(buttonUpdate(1, 43, 43, 't:i:8:closed:0')), 'other bot')
+    let edit = deps.editedMessages.at(-1)!
+    assert.equal(edit.text, t('en').tasks.detail.gone)
+    assert.deepEqual(edit.replyMarkup?.inline_keyboard, [[{ text: t('en').tasks.back, callback_data: 't:s:closed:0' }]])
+    assert.ok(!JSON.stringify(deps.editedMessages).includes('Other bot private title'))
+    await within(controller.handleIncomingUpdate(buttonUpdate(2, 43, 43, 't:i:404:closed:0')), 'missing')
+    edit = deps.editedMessages.at(-1)!
+    assert.equal(edit.text, t('en').tasks.detail.gone)
+    // A forged number that does not match the item answered is refused too.
+    deps.taskShows.set(9, showOf(10, { botId: 'bot-1', name: 'Assistant' }))
+    await within(controller.handleIncomingUpdate(buttonUpdate(3, 43, 43, 't:i:9:closed:0')), 'mismatch')
+    assert.equal(deps.editedMessages.at(-1)!.text, t('en').tasks.detail.gone)
+  })
+})
+
+test('task detail needs the tasks permission before the CLI runs; a CLI failure is an alert with the usual rules; the noop button is silent', async () => {
+  const noTasks: BridgeRole = { id: 'nt', name: 'NoTasks', permissions: ['chat'], prompt: '', runAutomationIds: null }
+  await withRoles(
+    { allowedUserIds: '42', roles: asJson([...defaultRoles(), noTasks]), roleAssignments: { '42': 'nt' } },
+    async (controller, deps) => {
+      await within(controller.handleIncomingUpdate(buttonUpdate(1, 42, 42, 't:i:7:planned:0')), 'refused')
+      assert.equal(deps.answeredCallbacks.at(-1)?.text, t('en').notAllowedForRole)
+      await within(controller.handleIncomingUpdate(buttonUpdate(2, 42, 42, 't:e:7:planned:0:e1')), 'refused anchored')
+      assert.equal(deps.answeredCallbacks.at(-1)?.text, t('en').notAllowedForRole)
+      assert.equal(deps.showCalls.length, 0)
+      assert.equal(deps.editedMessages.length, 0)
+    }
+  )
+  const failing: Partial<OrcaCliRunner> = {
+    async showBotItem() {
+      throw new Error('orca exploded')
+    }
+  }
+  await withRoles({ allowedUserIds: '42, 43', roleAssignments: { '42': 'full', '43': 'member' } }, async (controller, deps, manager) => {
+    await within(controller.handleIncomingUpdate(buttonUpdate(1, 43, 43, 't:i:7:planned:0')), 'member')
+    assert.deepEqual(deps.answeredCallbacks.at(-1), { callbackQueryId: 'cb-1', text: t('en').tasks.failed, showAlert: true })
+    await within(controller.handleIncomingUpdate(buttonUpdate(2, 42, 42, 't:i:7:planned:0')), 'full')
+    assert.ok(deps.answeredCallbacks.at(-1)!.text!.includes('orca exploded'))
+    await within(controller.handleIncomingUpdate(buttonUpdate(3, 42, GROUP_ID, 't:i:7:planned:0')), 'group')
+    assert.equal(deps.answeredCallbacks.at(-1)?.text, t('en').tasks.failed)
+    assert.equal(deps.editedMessages.length, 0)
+    assert.ok(manager.getState().logs.some((e) => e.level === 'warn'))
+    await within(controller.handleIncomingUpdate(buttonUpdate(4, 43, 43, 't:n')), 'noop')
+    assert.deepEqual(deps.answeredCallbacks.at(-1), { callbackQueryId: 'cb-4', text: undefined, showAlert: false })
+  }, failing)
 })

@@ -15,7 +15,7 @@ Based on the original plugin by [HenryMa96](https://github.com/henryma96/orca-te
 - **As many bridges as you need.** Each bridge pairs one Telegram bot with one Orca bot, so `@ci_bot` can front your CI watcher and `@dev_bot` your coding assistant. Every bridge has its own token, access list, roles, language, proxy, group and voice settings, and they all run at once: a bridge that fails never stops the others.
 - **A panel that follows your bot.** Click a bot in Orca's left sidebar and the Telegram panel shows only that bot's bridge, chats, logs and audit trail.
 - **Roles for the people you let in.** Choose what each person or group may do (chat, start or switch chats, sync, automations) and give each role an extra prompt for the Orca bot, such as "read-only, plain Spanish".
-- **Tasks from Telegram.** `/tasks` lists the Orca bot's tasks by status (Needs you, In progress, Waiting, Planned, Closed) in one message you page with buttons. Members see only number and title; nothing else about a task is shown. In a group, everyone there sees what the bot shows, so untick `/tasks` for a group's role if that is not wanted.
+- **Tasks from Telegram.** `/tasks` lists the Orca bot's tasks by status (Needs you, In progress, Waiting, Planned, Closed) in one message you page with buttons. Tap a task's number to open its detail: title, status, done-means, wait and close notes, description, the question with its options, linked worker titles, and the latest 10 events (comments, status changes, edits) with `‹ older`, `newer ›`, Refresh and Back. Everyone with `/tasks` sees the same thing (internal ids are never shown, secrets are redacted), in private chats and groups alike, so untick `/tasks` for a role or group that must not read task comments. Answering a question from Telegram is not possible yet (the Orca CLI cannot answer as the owner).
 - **Know who did what.** An Audit tab records who ran an automation, changed sync or chats, and who was refused, plus every access, role or token change made in the panel. Never message text.
 - **Private chats and groups**: in a group the bot answers when called, or follows the conversation and joins in when it can help.
 - **Voice messages**, transcribed with OpenRouter or OpenAI and answered as text.
@@ -316,7 +316,7 @@ Each command needs its permission in the sender's [role](#roles); `/help` always
 | `/rename <title>` | Rename the bound Orca chat | `/rename` |
 | `/sync [on\|off]` | Toggle or set Orca → Telegram sync | `/sync` |
 | `/automations` | List the Orca automations your role may run, with Run buttons | `/automations` (buttons need `/run`) |
-| `/tasks` | Browse the Orca bot's tasks by status (aliases `/items`, `/todo`): tap a category, then `‹` `›` to page and Back | `/tasks` (Full access and Member by default; Member sees number and title only, Full access also the question of items that need you) |
+| `/tasks` | Browse the Orca bot's tasks by status (aliases `/items`, `/todo`): tap a category, then `‹` `›` to page and Back | `/tasks` (Full access and Member by default; everyone with it sees the same: numbered lists with the question of items that need you, and each task's detail) |
 | `/run <id>` | Run an Orca automation now | `/run` (all, or only the role's chosen automations) |
 | `/status` | Show the Telegram bot, Orca bot, chat, sync and polling status | `/status` |
 

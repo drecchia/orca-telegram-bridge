@@ -1,5 +1,9 @@
 import { assert, test } from 'orca/testing'
 import {
+  detailView,
+  goneView,
+  parseTaskDetail,
+  formatEventTime,
   groupCounts,
   groupOfStatus,
   groupView,
@@ -7,6 +11,7 @@ import {
   overviewView,
   parseBotItemPage,
   parseTasksCallback,
+  tasksDetailData,
   tasksGroupData,
   type BotItem,
   type TasksLabels
@@ -18,7 +23,25 @@ const labels: TasksLabels = {
   page: (p, n) => `page ${p}/${n}`,
   back: 'Back',
   empty: 'No tasks',
-  groupEmpty: 'Nothing here'
+  groupEmpty: 'Nothing here',
+  detail: {
+    older: '‹ older',
+    newer: 'newer ›',
+    refresh: '🔄 Refresh',
+    gone: 'Gone',
+    noActivity: 'No activity',
+    activity: (f, t, n) => `Activity ${f}-${t} of ${n}`,
+    status: { needs_you: 'Needs you', in_progress: 'In progress', waiting: 'Waiting', planned: 'Planned', done: 'Done', canceled: 'Canceled' },
+    created: 'created',
+    linkedWorker: 'worker linked',
+    linkedPr: 'PR linked',
+    linkedOther: (k) => `linked ${k}`,
+    actorBot: 'bot',
+    actorOwner: 'owner',
+    actorOther: 'someone',
+    answered: 'answer',
+    fields: { title: 'title', doneMeans: 'done means', description: 'description' }
+  }
 }
 const redact = (t: string) => t.replace(/SECRET/g, '***')
 
@@ -90,31 +113,283 @@ test('overview: one button per non-empty category with its count; nothing at all
   assert.deepEqual(overviewView('Bot', {}, labels), { text: 'No tasks' })
 })
 
-test('group view pages, clamps, redacts, truncates and shows the question only when allowed', () => {
+test('the parser reads the real question object (gist, else text) and still accepts a string', () => {
+  const page = parseBotItemPage({
+    items: [
+      { number: 1, title: 'A', status: 'needs_you', question: { eventId: 'e1', text: 'Long text', gist: 'Short gist', decisions: [] } },
+      { number: 2, title: 'B', status: 'needs_you', question: { text: 'Only text' } },
+      { number: 3, title: 'C', status: 'needs_you', question: null }
+    ]
+  })
+  assert.deepEqual(page.items.map((i) => i.question), ['Short gist', 'Only text', undefined])
+})
+
+test('group view: numbered lines, one row of 5 numbered buttons, page row and Back; redacts, clamps, question for everyone', () => {
   const items: BotItem[] = Array.from({ length: 25 }, (_, i) => ({
-    number: i + 1,
-    title: i === 0 ? `Fix SECRET ${'x'.repeat(200)}` : `Item ${i + 1}`,
+    number: i + 31,
+    title: i === 0 ? `Fix SECRET ${'x'.repeat(400)}` : `Item ${i + 31}`,
     status: 'needs_you',
     question: `Which SECRET? ${'q'.repeat(300)}`
   }))
-  const first = groupView('needs_you', items, 0, { showQuestion: true, redact }, labels)
-  assert.match(first.text, /^🔴 Needs you \(25\) · page 1\/3\n\n• #1 Fix \*\*\* x+…/)
+  const first = groupView('needs_you', items, 0, { redact }, labels)
+  assert.match(first.text, /^🔴 Needs you \(25\) · page 1\/5\n\n1\. #31 Fix \*\*\* x+…/)
   assert.ok(!first.text.includes('SECRET'))
-  assert.equal(first.text.split('\n').filter((l) => l.startsWith('• ')).length, 10)
-  const q = first.text.split('\n').find((l) => l.startsWith('  ❓'))!
-  assert.ok(q.length <= 4 + 120)
-  assert.deepEqual(first.keyboard.inline_keyboard.map((r) => r.map((b) => b.callback_data)), [['t:s:needs_you:1'], ['t:l']])
+  assert.equal(first.text.split('\n').filter((l) => /^\d+\. #/.test(l)).length, 5)
+  assert.ok(first.text.split('\n').find((l) => l.startsWith('1. '))!.length <= 3 + 5 + 300)
+  const q = first.text.split('\n').find((l) => l.startsWith('   ❓'))!
+  assert.ok(q.length <= 5 + 120)
+  assert.deepEqual(
+    first.keyboard.inline_keyboard.map((r) => r.map((b) => [b.text, b.callback_data])),
+    [
+      [['1', 't:i:31:needs_you:0'], ['2', 't:i:32:needs_you:0'], ['3', 't:i:33:needs_you:0'], ['4', 't:i:34:needs_you:0'], ['5', 't:i:35:needs_you:0']],
+      [['page 1/5', 't:n'], ['›', 't:s:needs_you:1']],
+      [['Back', 't:l']]
+    ]
+  )
   assert.ok(first.text.length < 4096)
 
-  const last = groupView('needs_you', items, 99, { showQuestion: false, redact }, labels)
-  assert.match(last.text, /page 3\/3/)
-  assert.ok(!last.text.includes('❓') && !last.text.includes('Which'))
-  assert.deepEqual(last.keyboard.inline_keyboard.map((r) => r.map((b) => b.callback_data)), [['t:s:needs_you:1'], ['t:l']])
+  const last = groupView('needs_you', items, 99, { redact }, labels)
+  assert.match(last.text, /page 5\/5/)
+  assert.deepEqual(last.keyboard.inline_keyboard.map((r) => r.map((b) => b.callback_data)), [
+    ['t:i:51:needs_you:4', 't:i:52:needs_you:4', 't:i:53:needs_you:4', 't:i:54:needs_you:4', 't:i:55:needs_you:4'],
+    ['t:s:needs_you:3', 't:n'],
+    ['t:l']
+  ])
 
-  // The question belongs to Needs you only.
-  const waiting = groupView('waiting', items.slice(0, 1), 0, { showQuestion: true, redact }, labels)
+  // The question belongs to Needs you only; one page has no page row.
+  const waiting = groupView('waiting', items.slice(0, 1), 0, { redact }, labels)
   assert.ok(!waiting.text.includes('❓'))
-  const empty = groupView('planned', [], 0, { showQuestion: false, redact }, labels)
+  assert.deepEqual(waiting.keyboard.inline_keyboard.map((r) => r.map((b) => b.callback_data)), [['t:i:31:waiting:0'], ['t:l']])
+  const empty = groupView('planned', [], 0, { redact }, labels)
   assert.match(empty.text, /Nothing here/)
   assert.deepEqual(empty.keyboard.inline_keyboard, [[{ text: 'Back', callback_data: 't:l' }]])
+})
+
+test('detail callbacks are tiny and strictly parsed', () => {
+  assert.deepEqual(parseTasksCallback('t:i:28:in_progress:3'), { kind: 'detail', number: 28, group: 'in_progress', page: 3, anchor: null })
+  assert.deepEqual(parseTasksCallback('t:e:28:closed:0:e317'), { kind: 'detail', number: 28, group: 'closed', page: 0, anchor: 'e317' })
+  assert.deepEqual(parseTasksCallback('t:n'), { kind: 'noop' })
+  for (const bad of ['t:i:28:in_progress', 't:i:x:planned:0', 't:i:28:bogus:0', 't:e:28:planned:0', 't:i:28:planned:0:e1', 't:e:28:planned:0:e 1', 't:e:1234567890:planned:0:e1', 't:e:28:planned:0:' + 'e'.repeat(13)]) {
+    assert.equal(parseTasksCallback(bad), null, bad)
+  }
+  assert.ok(tasksDetailData(999999999, 'in_progress', 9999, 'e'.repeat(12)).length <= 64)
+  assert.equal(tasksDetailData(5, 'planned', 2, null), 't:i:5:planned:2')
+})
+
+// ---- Level 3 ----
+const BOT = '95334ba8-d470-4e6d-a693-61ab5b8ed6c5'
+const actorBot = { kind: 'bot', botId: BOT, chatId: 'chat-secret-id' }
+const actorOwner = { kind: 'owner', device: 'device-secret-id' }
+const at = (n: number) => 1797380000000 + n * 60_000
+// Shaped like a real `orca bot item show --json` answer, with ids that must never be shown.
+function showResult(events: unknown[], itemExtra: Record<string, unknown> = {}) {
+  return {
+    item: {
+      uid: 'uid-secret',
+      number: 27,
+      owner: { botId: BOT, name: 'Helper' },
+      assignee: { kind: 'bot', botId: BOT, name: 'Helper' },
+      title: 'Build /tasks',
+      description: 'The description',
+      doneMeans: 'Spec and tests',
+      status: 'needs_you',
+      chat: { id: 'chat-secret-id', kind: 'chat', title: 'chat title secret' },
+      madeBy: { botId: 'madeby-secret' },
+      question: {
+        eventId: 'e311',
+        text: 'FULLTEXT\n\nMerge?\n   - Yes\n   - Not yet',
+        gist: 'Review done.',
+        decisions: [{ question: 'Merge it?', replies: [{ label: 'Yes, merge', recommended: true }, { label: 'Not yet', recommended: false }] }]
+      },
+      closeNote: null,
+      wait: null,
+      links: [
+        {
+          kind: 'dispatch', ref: 'ctx_secretref', latest: 'ctx_latest', title: 'Fix the review findings', state: 'completed', agent: 'claude', host: null, pr: null,
+          report: { subject: 'REPORT SUBJECT', body: 'REPORT BODY' }
+        }
+      ],
+      version: 3,
+      lastEventId: 'e9',
+      ...itemExtra
+    },
+    events
+  }
+}
+const ev = (n: number, kind: string, data: unknown, actor: unknown = actorBot) => ({ id: `e${n}`, kind, actor, data, at: at(n) })
+const detailOf = (events: unknown[], itemExtra?: Record<string, unknown>) => parseTaskDetail(showResult(events, itemExtra))!
+
+test('the detail parser builds only whitelisted fields: no ids, no report bodies, unknown kinds dropped', () => {
+  const parsed = detailOf([
+    ev(1, 'made', { title: 'T', status: 'planned', doneMeans: 'x' }),
+    ev(2, 'linked', { links: ['dispatch:ctx_secretref'] }),
+    ev(3, 'status', { from: 'planned', to: 'waiting', note: 'CI on #1', actsFor: [{ kind: 'owner' }] }),
+    ev(4, 'commented', { text: 'Hello', ask: { context: 'x' } }),
+    ev(5, 'commented', { text: 'Yes, merge', requestId: 'req-secret', answers: 'e4' }, actorOwner),
+    ev(6, 'edited', { fields: { title: { from: 'Old', to: 'New' }, uid: { from: 'u1', to: 'u2' } } }),
+    ev(7, 'snoozed', { until: 1 }),
+    { id: 'bad id', kind: 'made', actor: actorBot, data: {}, at: 1 }
+  ])
+  assert.equal(parsed.ownerBotId, BOT)
+  assert.equal(parsed.ownerBotName, 'Helper')
+  const json = JSON.stringify(parsed.detail)
+  for (const secret of ['uid-secret', BOT, 'chat-secret-id', 'chat title secret', 'madeby-secret', 'ctx_secretref', 'ctx_latest', 'device-secret-id', 'req-secret', 'REPORT', 'u1']) {
+    assert.ok(!json.includes(secret), secret)
+  }
+  assert.deepEqual(parsed.detail.events.map((e) => e.what.kind), ['made', 'linked', 'status', 'commented', 'commented', 'edited'])
+  assert.deepEqual(parsed.detail.events[1].what, { kind: 'linked', linkKinds: ['dispatch'] })
+  assert.deepEqual(parsed.detail.events[4], { id: 'e5', at: at(5), actor: 'owner', what: { kind: 'commented', text: 'Yes, merge', answered: true } })
+  assert.deepEqual(parsed.detail.question, {
+    text: 'Review done.',
+    decisions: [{ question: 'Merge it?', replies: [{ label: 'Yes, merge', recommended: true }, { label: 'Not yet', recommended: false }] }]
+  })
+  assert.deepEqual(parsed.detail.links, [{ title: 'Fix the review findings', state: 'completed', agent: 'claude' }])
+  assert.equal(parseTaskDetail(null), null)
+  assert.equal(parseTaskDetail({ item: { number: 'x' } }), null)
+  // wait/closeNote: a string or an object's text; anything else ignored.
+  assert.equal(detailOf([], { wait: 'CI', closeNote: { note: 'bye' } }).detail.wait, 'CI')
+  assert.equal(detailOf([], { closeNote: { note: 'bye' } }).detail.closeNote, 'bye')
+  assert.equal(detailOf([], { wait: 42 }).detail.wait, undefined)
+})
+
+test('detail view: summary, options, events chat-style with no ids; same text for everyone', () => {
+  const { detail } = detailOf([
+    ev(1, 'made', {}),
+    ev(2, 'linked', { links: ['dispatch:ctx_secretref'] }),
+    ev(3, 'status', { from: 'planned', to: 'waiting', note: 'CI on SECRET' }),
+    ev(4, 'commented', { text: 'Line one\nline SECRET two' }),
+    ev(5, 'commented', { text: 'Yes, merge', answers: 'e4' }, actorOwner),
+    ev(6, 'edited', { fields: { title: { from: 'Old', to: 'New' } } })
+  ])
+  const view = detailView(detail, null, { group: 'needs_you', page: 2 }, { redact }, labels)
+  const lines = view.text.split('\n')
+  assert.equal(lines[0], '#27 Build /tasks')
+  assert.equal(lines[1], '🔴 Needs you')
+  for (const part of ['🎯 Spec and tests', '📄 The description', '🔗 Fix the review findings — completed (claude)', '❓ Review done.', '   Merge it?', '   • Yes, merge ⭐', '   • Not yet', 'Activity 1-6 of 6']) {
+    assert.ok(lines.includes(part), part)
+  }
+  const when = (n: number) => formatEventTime(at(n))
+  assert.deepEqual(lines.slice(-6), [
+    `${when(1)} 🆕 created`,
+    `${when(2)} 🔗 worker linked`,
+    `${when(3)} 🔄 Planned → Waiting — CI on ***`,
+    `${when(4)} 💬 bot: Line one line *** two`,
+    `${when(5)} 💬 owner (answer): Yes, merge`,
+    `${when(6)} ✏️ title: "Old" → "New"`
+  ])
+  for (const secret of ['SECRET', 'FULLTEXT', 'REPORT', 'ctx_', BOT, 'uid-secret', 'chat-secret']) assert.ok(!view.text.includes(secret), secret)
+  assert.deepEqual(view.keyboard.inline_keyboard.map((r) => r.map((b) => [b.text, b.callback_data])), [
+    [['🔄 Refresh', 't:i:27:needs_you:2'], ['Back', 't:s:needs_you:2']]
+  ])
+})
+
+test('detail windows: 10 latest events, older/newer by event id, no gaps, refresh keeps the window', () => {
+  const events = Array.from({ length: 36 }, (_, i) => ev(i + 1, 'commented', { text: `Comment ${i + 1}` }))
+  const { detail } = detailOf(events)
+  const where = { group: 'closed' as const, page: 1 }
+  const view = (anchor: string | null) => detailView(detail, anchor, where, { redact }, labels)
+  const data = (v: ReturnType<typeof view>) => v.keyboard.inline_keyboard.map((r) => r.map((b) => b.callback_data))
+  const shown = (v: ReturnType<typeof view>) => v.text.split('\n').filter((l) => /Comment \d+$/.test(l)).map((l) => Number(l.split('Comment ')[1]))
+
+  const latest = view(null)
+  assert.deepEqual(shown(latest), [27, 28, 29, 30, 31, 32, 33, 34, 35, 36])
+  assert.ok(latest.text.includes('Activity 27-36 of 36'))
+  assert.deepEqual(data(latest), [['t:e:27:closed:1:e26'], ['t:i:27:closed:1', 't:s:closed:1']])
+
+  // Walk back to the oldest, then forward again: every event is reached exactly once per direction.
+  const seen: number[] = []
+  let anchor: string | null = null
+  for (let guard = 0; guard < 10; guard++) {
+    const v = view(anchor)
+    seen.unshift(...shown(v).reverse().filter((n) => !seen.includes(n)).reverse())
+    const older = v.keyboard.inline_keyboard[0].find((b) => b.text === '‹ older')
+    if (!older) break
+    anchor = parseTasksCallback(older.callback_data) && (parseTasksCallback(older.callback_data) as { anchor: string }).anchor
+  }
+  assert.deepEqual([...new Set(seen)].sort((a, b) => a - b), Array.from({ length: 36 }, (_, i) => i + 1))
+
+  const oldest = view('e6')
+  assert.deepEqual(shown(oldest), [1, 2, 3, 4, 5, 6])
+  assert.deepEqual(data(oldest)[0], ['t:e:27:closed:1:e16'])
+  const middle = view('e16')
+  assert.deepEqual(shown(middle), [7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+  assert.deepEqual(data(middle), [['t:e:27:closed:1:e6', 't:e:27:closed:1:e26'], ['t:e:27:closed:1:e16', 't:s:closed:1']])
+  // Newer from the window before the last goes to the latest (t:i); an unknown anchor falls back to the latest.
+  assert.deepEqual(data(view('e26'))[0], ['t:e:27:closed:1:e16', 't:i:27:closed:1'])
+  assert.deepEqual(shown(view('e999')), shown(latest))
+})
+
+test('detail text stays under the Telegram limit with huge comments and a huge summary; windows still have no gap', () => {
+  const big = 'x'.repeat(5000)
+  const events = Array.from({ length: 30 }, (_, i) => ev(i + 1, 'commented', { text: `${i + 1} ${big}` }))
+  const { detail } = detailOf(events, {
+    doneMeans: big,
+    description: big,
+    wait: big,
+    question: { text: big, decisions: Array.from({ length: 6 }, () => ({ question: big, replies: Array.from({ length: 20 }, () => ({ label: big })) })) },
+    links: Array.from({ length: 9 }, () => ({ title: big, state: 'working', agent: 'claude' }))
+  })
+  let anchor: string | null = null
+  const reached = new Set<number>()
+  for (let guard = 0; guard < 60; guard++) {
+    const v = detailView(detail, anchor, { group: 'in_progress', page: 0 }, { redact }, labels)
+    assert.ok(v.text.length <= 4000, `${v.text.length}`)
+    assert.ok(v.keyboard.inline_keyboard.flat().every((b) => b.callback_data.length <= 64))
+    for (const l of v.text.split('\n')) {
+      const m = /💬 bot: (\d+) /.exec(l)
+      if (m) reached.add(Number(m[1]))
+    }
+    const older = v.keyboard.inline_keyboard[0].find((b) => b.text === '‹ older')
+    if (!older) break
+    anchor = (parseTasksCallback(older.callback_data) as { anchor: string }).anchor
+  }
+  assert.deepEqual([...reached].sort((a, b) => a - b), Array.from({ length: 30 }, (_, i) => i + 1))
+})
+
+test('a secret that a clip would cut in two is still masked; no events and the gone view', () => {
+  const cutRedact = (t: string) => t.replace(/TOKEN\w*/g, '***')
+  const { detail } = detailOf([ev(1, 'commented', { text: `${'a'.repeat(390)} TOKENABCDEFGH tail` })])
+  const v = detailView(detail, null, { group: 'planned', page: 0 }, { redact: cutRedact }, labels)
+  assert.ok(!v.text.includes('TOKEN'))
+  const none = detailView(detailOf([]).detail, null, { group: 'planned', page: 0 }, { redact }, labels)
+  assert.ok(none.text.includes('No activity'))
+  assert.deepEqual(none.keyboard.inline_keyboard, [[{ text: '🔄 Refresh', callback_data: 't:i:27:planned:0' }, { text: 'Back', callback_data: 't:s:planned:0' }]])
+  assert.deepEqual(goneView({ group: 'closed', page: 3 }, labels), { text: 'Gone', keyboard: { inline_keyboard: [[{ text: 'Back', callback_data: 't:s:closed:3' }]] } })
+})
+
+test('group view stays within Telegram\'s 4096 chars with five 300+ char titles and long questions', () => {
+  for (const status of ['needs_you', 'planned']) {
+    const items: BotItem[] = Array.from({ length: 5 }, (_, i) => ({
+      number: 100000 + i,
+      title: `${'T'.repeat(400)}`,
+      status,
+      question: 'Q'.repeat(400)
+    }))
+    const group = status === 'needs_you' ? 'needs_you' : 'planned'
+    const v = groupView(group, items, 0, { redact }, labels)
+    assert.ok(v.text.length <= 4096, `${group}: ${v.text.length}`)
+    assert.equal(v.text.split('\n').filter((l) => /^\d+\. #/.test(l)).length, 5)
+  }
+  // A few short items keep the full 300-char titles.
+  const few = groupView('planned', [{ number: 1, title: 'T'.repeat(400), status: 'planned' }], 0, { redact }, labels)
+  assert.ok(few.text.includes('T'.repeat(299) + '…'))
+})
+
+test('a secret longer than the clip is masked whole, not left as a prefix (redact first, then clip)', () => {
+  const longRedact = (t: string) => t.replace(/sk-[a-z0-9]{200,}/g, '***')
+  const secret = `sk-${'a1'.repeat(300)}`
+  const { detail } = detailOf([ev(1, 'commented', { text: `use ${secret} now` })], { doneMeans: `dm ${secret}`, description: `d ${secret}` })
+  const v = detailView(detail, null, { group: 'planned', page: 0 }, { redact: longRedact }, labels)
+  assert.ok(!v.text.includes('sk-'), v.text)
+  assert.ok(v.text.includes('use *** now'))
+})
+
+test('a string question is accepted; a linked event without links is dropped (no trailing space)', () => {
+  const { detail } = detailOf([ev(1, 'linked', { links: [] }), ev(2, 'linked', { links: ['url:https://x'] })], { question: 'Plain string question?' })
+  assert.deepEqual(detail.question, { text: 'Plain string question?', decisions: [] })
+  assert.deepEqual(detail.events.map((e) => e.id), ['e2'])
+  const v = detailView(detail, null, { group: 'planned', page: 0 }, { redact }, labels)
+  assert.ok(v.text.includes('❓ Plain string question?'))
+  assert.ok(v.text.split('\n').every((l) => l === l.trimEnd()), 'no trailing spaces')
+  assert.ok(v.text.endsWith('🔗 linked url'))
 })
