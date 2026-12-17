@@ -80,3 +80,17 @@ test('a role may run only its chosen automations, and only with the run permissi
   assert.equal(roleMayRun({ ...team, runAutomationIds: null }, 'auto-deploy'), true)
   assert.equal(roleMayRun({ ...team, permissions: ['chat'], runAutomationIds: null }, 'auto-diag'), false)
 })
+
+test('/tasks and its aliases need the tasks permission; Full and Member have it, Stranger never', () => {
+  for (const cmd of ['/tasks', '/items', '/todo']) {
+    assert.equal(permissionForCommand(cmd, false), 'tasks')
+    assert.equal(permissionForCommand(cmd, true), 'tasks')
+  }
+  assert.equal(permissionForCallback('t:l', false), 'tasks')
+  assert.equal(permissionForCallback('t:s:waiting:2', true), 'tasks')
+  const [full, member, stranger] = defaultRoles()
+  assert.ok(roleAllows(full, 'tasks') && roleAllows(member, 'tasks'))
+  assert.ok(!roleAllows(stranger, 'tasks'))
+  const forced = normalizeRoles([{ id: 'stranger', name: 'Stranger', permissions: ['chat', 'tasks'] }])
+  assert.ok(!roleAllows(forced[2], 'tasks'))
+})

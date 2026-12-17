@@ -66,6 +66,9 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
   const outbox: string[] = []
   const sentActions: { chatId: number | string; action: string }[] = []
   const answeredCallbacks: { callbackQueryId: string; text?: string; showAlert?: boolean }[] = []
+  const taskItems: { number: number; title: string; status: string; question?: string }[] = []
+  // Every `orca bot item list` the bridge ran.
+  const itemCalls: { botName: string; status?: string; all?: boolean; limit?: number; cursor?: string }[] = []
   // Default-scope menus only: default language (what most tests count), and every menu with its
   // language in registeredMenus. Per-chat menus are in chatMenus, removed ones in deletedChatMenus.
   const registeredCommands: TelegramBotCommand[][] = []
@@ -77,7 +80,7 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
   const triggeredAutomations: string[] = []
   const openedPanels: { pluginKey: string; panelId: string }[] = []
   const leftChats: (number | string)[] = []
-  const editedMessages: { chatId: number | string; messageId: number; text: string }[] = []
+  const editedMessages: { chatId: number | string; messageId: number; text: string; replyMarkup?: TelegramInlineKeyboardMarkup }[] = []
   const deletedMessages: { chatId: number | string; messageId: number }[] = []
   // Every getChat id, in order.
   const chatLookups: (number | string)[] = []
@@ -209,7 +212,7 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
     },
     async editMessageText(_token, params) {
       outbox.push(`edit:${params.messageId}:${params.text}`)
-      editedMessages.push({ chatId: params.chatId, messageId: params.messageId, text: params.text })
+      editedMessages.push({ chatId: params.chatId, messageId: params.messageId, text: params.text, replyMarkup: params.replyMarkup })
       return {
         message_id: params.messageId,
         chat: { id: Number(params.chatId), type: 'private' },
@@ -262,6 +265,24 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
     },
     async runAutomation(id) {
       triggeredAutomations.push(id)
+    },
+    // A fake `orca bot item list` over `taskItems`: counts from all of them, a status filter,
+    // open items by default, paged by cursor.
+    async listBotItems(botName, options = {}) {
+      itemCalls.push({ botName, ...options })
+      const counts: Record<string, number> = {}
+      for (const i of taskItems) counts[i.status] = (counts[i.status] ?? 0) + 1
+      const wanted = options.status ? options.status.split(',').map((x) => x.replace('-', '_')) : null
+      const rows = taskItems.filter((i) =>
+        wanted ? wanted.includes(i.status) : options.all ? true : !['done', 'canceled'].includes(i.status)
+      )
+      const start = options.cursor ? Number(options.cursor) : 0
+      const limit = options.limit ?? 50
+      return {
+        counts,
+        items: rows.slice(start, start + limit),
+        nextCursor: start + limit < rows.length ? String(start + limit) : null
+      }
     },
     async openPanel(pluginKey, panelId) {
       openedPanels.push({ pluginKey, panelId })
@@ -316,6 +337,8 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
     outbox,
     sentActions,
     answeredCallbacks,
+    itemCalls,
+    taskItems,
     registeredCommands,
     registeredMenus,
     chatMenus,
@@ -4979,10 +5002,11 @@ function asJson(value: unknown): JsonValue {
 async function withRoles(
   config: Record<string, JsonValue>,
   run: (controller: BridgeRuntime, deps: ReturnType<typeof makeMockDeps>, manager: BridgeManager) => Promise<void>,
-  orcaCli: Partial<OrcaCliRunner> = {}
+  orcaCli: Partial<OrcaCliRunner> = {},
+  telegram: Partial<TelegramClient> = {}
 ): Promise<void> {
   const host = bridgesHost([{ id: 'b-roles001', token: '123456:TEST_TOKEN', config: { roles: asJson(defaultRoles()), ...config } }])
-  const deps = makeMockDeps({ orcaCli })
+  const deps = makeMockDeps({ orcaCli, telegram })
   const { manager, controller, worker } = await mountController(host, {
     telegram: deps.telegram,
     orcaCli: deps.orcaCli,
@@ -5264,13 +5288,13 @@ test('menus: a default menu per access mode, one per assigned id, and a removed 
   try {
     await until(() => polls.length === 1, 'the first poll')
     // Restricted: people without a role of their own are Members.
-    assert.deepEqual(names(deps.registeredCommands[0]), ['help', 'new', 'status'])
+    assert.deepEqual(names(deps.registeredCommands[0]), ['help', 'new', 'tasks', 'status'])
     assert.equal(deps.registeredMenus.length, 4)
     assert.deepEqual(menuOf('42').map((m) => m.languageCode), [null, 'pt', 'es', 'zh'])
     assert.ok(names(menuOf('42')[0]?.commands).includes('run'))
-    assert.deepEqual(names(menuOf('43')[0]?.commands), ['help', 'new', 'status'])
+    assert.deepEqual(names(menuOf('43')[0]?.commands), ['help', 'new', 'tasks', 'status'])
     // In a group, /new needs the group permission, which Member does not have.
-    assert.deepEqual(names(menuOf(String(GROUP_ID))[0]?.commands), ['help', 'status'])
+    assert.deepEqual(names(menuOf(String(GROUP_ID))[0]?.commands), ['help', 'tasks', 'status'])
     assert.deepEqual(
       deps.deletedChatMenus.map((m) => `${m.chatId}:${m.languageCode}`),
       ['99:null', '99:pt', '99:es', '99:zh']
@@ -6787,4 +6811,200 @@ test('the captions of every item of an album are kept, in message id order', asy
     assert.equal(deps.sentToBots.length, 1)
     assert.ok(deps.sentToBots[0].body.endsWith('this is the new contract\n\nthis is the old contract'))
   })
+})
+
+// ---- /tasks ----
+
+const taskItem = (number: number, title: string, status: string, extra: Record<string, string> = {}) => ({
+  number,
+  title,
+  status,
+  ...extra
+})
+
+test('/tasks, /items and /todo show one button per category with its count; Member gets titles only, via the CLI whitelist', async () => {
+  const items = [
+    taskItem(1, 'Decide pricing', 'needs_you', { question: 'Which tier?' }),
+    taskItem(2, 'Build it', 'in_progress'),
+    taskItem(3, 'Old one', 'done'),
+    taskItem(4, 'Odd', 'parked')
+  ]
+  await withRoles({ allowedUserIds: '42, 43', roleAssignments: { '42': 'full', '43': 'member' } }, async (controller, deps) => {
+    deps.taskItems.push(...items)
+    for (const [n, cmd] of ['/tasks', '/items', '/todo@demo_orca_bot'].entries()) {
+      await within(controller.handleIncomingUpdate(textUpdate(n + 1, 42, cmd)), cmd)
+      const sent = deps.sentMessages.at(-1)!
+      assert.deepEqual(
+        sent.replyMarkup?.inline_keyboard.map((r) => r[0].text),
+        ['🔴 Needs you (1)', '🟡 In progress (1)', '✅ Closed (1)', '❔ Other (1)']
+      )
+    }
+    assert.ok(deps.itemCalls.every((c) => c.botName === 'Assistant' && !c.status))
+
+    // Level 2 for Full access: the question shows. Same message edited, with buttons.
+    await within(controller.handleIncomingUpdate(buttonUpdate(10, 42, 42, 't:s:needs_you:0')), 'full category')
+    const full = deps.editedMessages.at(-1)!
+    assert.equal(full.messageId, 901)
+    assert.match(full.text, /• #1 Decide pricing\n {2}❓ Which tier\?/)
+    assert.deepEqual(full.replyMarkup?.inline_keyboard.flat().map((b) => b.callback_data), ['t:l'])
+    assert.deepEqual(deps.itemCalls.at(-1), { botName: 'Assistant', status: 'needs-you', limit: 100 })
+
+    // Member: titles only.
+    await within(controller.handleIncomingUpdate(buttonUpdate(11, 43, 43, 't:s:needs_you:0')), 'member category')
+    assert.match(deps.editedMessages.at(-1)!.text, /• #1 Decide pricing$/)
+    assert.ok(!deps.editedMessages.at(-1)!.text.includes('Which tier'))
+
+    // Other uses --all and keeps only unknown statuses; Closed uses done,canceled; Back re-reads the counts.
+    await within(controller.handleIncomingUpdate(buttonUpdate(12, 43, 43, 't:s:other:0')), 'other')
+    assert.deepEqual(deps.itemCalls.at(-1), { botName: 'Assistant', all: true, limit: 100 })
+    assert.match(deps.editedMessages.at(-1)!.text, /#4 Odd/)
+    assert.ok(!deps.editedMessages.at(-1)!.text.includes('Build it'))
+    await within(controller.handleIncomingUpdate(buttonUpdate(13, 43, 43, 't:s:closed:0')), 'closed')
+    assert.equal(deps.itemCalls.at(-1)?.status, 'done,canceled')
+    await within(controller.handleIncomingUpdate(buttonUpdate(14, 43, 43, 't:l')), 'back')
+    assert.equal(deps.editedMessages.at(-1)!.replyMarkup?.inline_keyboard.length, 4)
+  })
+})
+
+test('/tasks pages through more than 100 items by chaining nextCursor, clamps the page, and names nothing but number and title', async () => {
+  const items = Array.from({ length: 230 }, (_, i) => taskItem(i + 1, `Task ${i + 1}`, 'planned', { description: 'PRIVATE DESCRIPTION' }))
+  await withRoles({ allowedUserIds: '43', roleAssignments: { '43': 'member' } }, async (controller, deps) => {
+    deps.taskItems.push(...items)
+    await within(controller.handleIncomingUpdate(buttonUpdate(1, 43, 43, 't:s:planned:22')), 'last page')
+    assert.deepEqual(deps.itemCalls.map((c) => c.cursor), [undefined, '100', '200'])
+    const edit = deps.editedMessages.at(-1)!
+    assert.match(edit.text, /\(230\) · page 23\/23/)
+    assert.deepEqual(edit.text.split('\n').filter((l) => l.startsWith('•')), ['• #221 Task 221', '• #222 Task 222', '• #223 Task 223', '• #224 Task 224', '• #225 Task 225', '• #226 Task 226', '• #227 Task 227', '• #228 Task 228', '• #229 Task 229', '• #230 Task 230'])
+    await within(controller.handleIncomingUpdate(buttonUpdate(2, 43, 43, 't:s:planned:9999')), 'clamped')
+    assert.match(deps.editedMessages.at(-1)!.text, /page 23\/23/)
+    assert.ok(deps.editedMessages.every((e) => !e.text.includes('PRIVATE')))
+    assert.deepEqual(deps.editedMessages.at(-1)!.replyMarkup?.inline_keyboard.map((r) => r.map((b) => b.callback_data)), [['t:s:planned:21'], ['t:l']])
+  })
+})
+
+test('/tasks and its buttons are refused without the tasks permission, and the CLI is never called', async () => {
+  const noTasks: BridgeRole = { id: 'nt', name: 'NoTasks', permissions: ['chat'], prompt: '', runAutomationIds: null }
+  await withRoles(
+    { allowedUserIds: '42', roles: asJson([...defaultRoles(), noTasks]), roleAssignments: { '42': 'nt' } },
+    async (controller, deps) => {
+      await within(controller.handleIncomingUpdate(textUpdate(1, 42, '/tasks')), 'command')
+      assert.equal(deps.sentMessages.at(-1)?.text, t('en').notAllowedForRole)
+      await within(controller.handleIncomingUpdate(buttonUpdate(2, 42, 42, 't:s:waiting:0')), 'button')
+      assert.equal(deps.answeredCallbacks.at(-1)?.text, t('en').notAllowedForRole)
+      assert.equal(deps.itemCalls.length, 0)
+      assert.equal(deps.editedMessages.length, 0)
+    }
+  )
+  // A Stranger on an open bridge is refused too.
+  await withRoles({ allowedUserIds: '', restricted: false }, async (controller, deps) => {
+    await within(controller.handleIncomingUpdate(textUpdate(1, 99, '/todo')), 'stranger')
+    assert.equal(deps.sentMessages.at(-1)?.text, t('en').notAllowedForRole)
+    assert.equal(deps.itemCalls.length, 0)
+  })
+})
+
+test('a failing CLI gives a Member one plain line and a role with errorDetails the redacted cause; a warn is logged', async () => {
+  const failing: Partial<OrcaCliRunner> = {
+    async listBotItems() {
+      throw new Error('orca exploded with token 123456:TEST_TOKEN')
+    }
+  }
+  await withRoles({ allowedUserIds: '42, 43', roleAssignments: { '42': 'full', '43': 'member' } }, async (controller, deps, manager) => {
+    await within(controller.handleIncomingUpdate(textUpdate(1, 43, '/tasks')), 'member')
+    assert.equal(deps.sentMessages.at(-1)?.text, t('en').tasks.failed)
+    await within(controller.handleIncomingUpdate(textUpdate(2, 42, '/tasks')), 'full')
+    const text = deps.sentMessages.at(-1)!.text
+    assert.ok(text.startsWith('Could not get the tasks: orca exploded'), text)
+    assert.ok(!text.includes('TEST_TOKEN'), text)
+    await within(controller.handleIncomingUpdate(buttonUpdate(3, 43, 43, 't:l')), 'member button')
+    assert.deepEqual(deps.answeredCallbacks.at(-1), { callbackQueryId: 'cb-3', text: t('en').tasks.failed, showAlert: true })
+    assert.ok(manager.getState().logs.some((e) => e.level === 'warn' && e.message.startsWith('Listing Orca tasks failed')))
+  }, failing)
+})
+
+test('no tasks at all: one friendly line without buttons; the menu lists /tasks only for roles that have it', async () => {
+  await withRoles({ allowedUserIds: '42', roleAssignments: { '42': 'member' } }, async (controller, deps) => {
+    await within(controller.handleIncomingUpdate(textUpdate(1, 42, '/tasks')), 'empty')
+    assert.equal(deps.sentMessages.at(-1)?.text, t('en').tasks.empty)
+    assert.equal(deps.sentMessages.at(-1)?.replyMarkup, undefined)
+    const menu = deps.registeredMenus.at(-1)
+    assert.ok(JSON.stringify(deps.registeredMenus).includes('"command":"tasks"') || JSON.stringify(menu).includes('tasks'))
+  })
+})
+
+test('a Member role saved before /tasks gets the permission once; unchecking it afterwards sticks', async () => {
+  const oldMember = defaultRoles().map((r) => (r.id === 'member' ? { ...r, permissions: ['chat', 'status', 'newPrivate'] } : r))
+  const host = bridgesHost([{ id: 'b-old00001', token: '123456:TEST_TOKEN', config: { roles: asJson(oldMember), rolesReviewed: true } }])
+  const deps = makeMockDeps()
+  const first = await mountController(host, { telegram: deps.telegram, orcaCli: deps.orcaCli })
+  try {
+    const stored = () => (host.data().storage.bridges as { roles: BridgeRole[] }[])[0].roles
+    assert.ok(stored().find((r) => r.id === 'member')?.permissions.includes('tasks'))
+    assert.ok(first.controller.view().config.roles.find((r) => r.id === 'member')?.permissions.includes('tasks'))
+  } finally {
+    await first.worker.deactivate()
+  }
+  // The key is set now: a later load keeps an owner's choice.
+  const data = host.data()
+  const owner = (data.storage.bridges as { roles: BridgeRole[] }[]).map((b) => ({
+    ...b,
+    roles: b.roles.map((r) => (r.id === 'member' ? { ...r, permissions: ['chat'] } : r))
+  }))
+  const again = await mountController(
+    mockHost({
+      capabilities: CAPABILITIES,
+      storage: asJson({ ...data.storage, bridges: owner }) as Record<string, JsonValue>,
+      secrets: data.secrets as Record<string, string>,
+      settings: { debugLogging: false }
+    }),
+    { telegram: deps.telegram, orcaCli: deps.orcaCli }
+  )
+  try {
+    assert.deepEqual(again.controller.view().config.roles.find((r) => r.id === 'member')?.permissions, ['chat'])
+  } finally {
+    await again.worker.deactivate()
+  }
+})
+
+test('in a group, /tasks failures never show technical detail, even to a role with errorDetails', async () => {
+  const failing: Partial<OrcaCliRunner> = {
+    async listBotItems() {
+      throw new Error('orca exploded')
+    }
+  }
+  await withRoles({ allowedUserIds: '42', roleAssignments: { '42': 'full' } }, async (controller, deps) => {
+    await within(controller.handleIncomingUpdate(textUpdate(1, 42, '/tasks')), 'private')
+    assert.ok(deps.sentMessages.at(-1)!.text.includes('orca exploded'))
+    await within(controller.handleIncomingUpdate(groupUpdate(2, 42, '/tasks')), 'group command')
+    assert.equal(deps.sentMessages.at(-1)?.text, t('en').tasks.failed)
+    await within(controller.handleIncomingUpdate(buttonUpdate(3, 42, GROUP_ID, 't:l')), 'group button')
+    assert.deepEqual(deps.answeredCallbacks.at(-1), { callbackQueryId: 'cb-3', text: t('en').tasks.failed, showAlert: true })
+    await within(controller.handleIncomingUpdate(buttonUpdate(4, 42, 42, 't:l')), 'private button')
+    assert.ok(deps.answeredCallbacks.at(-1)!.text!.includes('orca exploded'))
+  }, failing)
+})
+
+test('"message is not modified" on a /tasks edit counts as success; a real edit failure is still reported', async () => {
+  let failWith = 'Bad Request: message is not modified: specified new message content and reply markup are exactly the same'
+  await withRoles(
+    { allowedUserIds: '43', roleAssignments: { '43': 'member' } },
+    async (controller, deps, manager) => {
+      deps.taskItems.push({ number: 1, title: 'One', status: 'planned' })
+      await within(controller.handleIncomingUpdate(buttonUpdate(1, 43, 43, 't:l')), 'not modified')
+      assert.equal(deps.answeredCallbacks.at(-1)?.callbackQueryId, 'cb-1')
+      assert.equal(deps.answeredCallbacks.at(-1)?.text, undefined)
+      assert.ok(!manager.getState().logs.some((e) => e.level === 'warn' || e.level === 'error'))
+
+      failWith = 'Bad Request: message to edit not found'
+      await within(controller.handleIncomingUpdate(buttonUpdate(2, 43, 43, 't:l')), 'real failure')
+      assert.deepEqual(deps.answeredCallbacks.at(-1), { callbackQueryId: 'cb-2', text: t('en').tasks.failed, showAlert: true })
+      assert.ok(manager.getState().logs.some((e) => e.level === 'warn'))
+    },
+    {},
+    {
+      async editMessageText() {
+        throw new TelegramApiError(failWith, 400)
+      }
+    }
+  )
 })

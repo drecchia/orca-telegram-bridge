@@ -72,6 +72,9 @@ function makeRunner(options: {
       return []
     },
     async runAutomation() {},
+    async listBotItems() {
+      return { counts: {}, items: [], nextCursor: null }
+    },
     async sendToBot({ body }) {
       sentBodies.push(body)
     },

@@ -287,10 +287,10 @@ export interface TelegramClient {
     userId: number,
     options?: TelegramRequestOptions
   ): Promise<TelegramChatMember>
-  // Replaces the text of a message the bot sent; its buttons are dropped.
+  // Replaces the text of a message the bot sent; its buttons are dropped unless `replyMarkup` is given.
   editMessageText(
     token: string,
-    params: { chatId: number | string; messageId: number; text: string },
+    params: { chatId: number | string; messageId: number; text: string; replyMarkup?: TelegramInlineKeyboardMarkup },
     options?: TelegramRequestOptions
   ): Promise<TelegramMessage>
   deleteMessage(
@@ -922,7 +922,12 @@ export function createTelegramClient(): TelegramClient {
       return callTelegramApi<TelegramMessage>(
         token,
         'editMessageText',
-        { chat_id: params.chatId, message_id: params.messageId, text: params.text },
+        {
+          chat_id: params.chatId,
+          message_id: params.messageId,
+          text: params.text,
+          ...(params.replyMarkup ? { reply_markup: params.replyMarkup } : {})
+        },
         options
       )
     },

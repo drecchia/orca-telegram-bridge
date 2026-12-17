@@ -264,6 +264,7 @@ const en: PanelMessages = {
     rename: '/rename',
     sync: '/sync',
     automations: '/automations',
+    tasks: '/tasks',
     run: '/run',
     errorDetails: 'See error details (private chats)'
   },
@@ -537,6 +538,7 @@ const ptBR: PanelMessages = {
     rename: '/rename',
     sync: '/sync',
     automations: '/automations',
+    tasks: '/tasks',
     run: '/run',
     errorDetails: 'Ver detalhes de erros (chats privados)'
   },
@@ -815,6 +817,7 @@ const es: PanelMessages = {
     rename: '/rename',
     sync: '/sync',
     automations: '/automations',
+    tasks: '/tasks',
     run: '/run',
     errorDetails: 'Ver detalles de errores (chats privados)'
   },
@@ -1087,6 +1090,7 @@ const zhCN: PanelMessages = {
     rename: '/rename',
     sync: '/sync',
     automations: '/automations',
+    tasks: '/tasks',
     run: '/run',
     errorDetails: '查看错误详情（私聊）'
   },

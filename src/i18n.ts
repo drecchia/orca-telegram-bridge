@@ -31,11 +31,24 @@ export const TELEGRAM_COMMAND_NAMES = [
   'rename',
   'sync',
   'automations',
+  'tasks',
   'run',
   'status'
 ] as const
 
 export type TelegramCommandName = (typeof TELEGRAM_COMMAND_NAMES)[number]
+
+export type TasksTexts = {
+  title: (botName: string) => string
+  groups: Record<'needs_you' | 'in_progress' | 'waiting' | 'planned' | 'closed' | 'other', string>
+  page: (page: number, pages: number) => string
+  back: string
+  empty: string
+  groupEmpty: string
+  // One plain line for roles that may not see technical detail; the other carries the redacted cause.
+  failed: string
+  failedDetail: (detail: string) => string
+}
 
 export type HelpInfo = {
   botName: string
@@ -147,6 +160,8 @@ export type Messages = {
   automationState: (enabled: boolean, lastRunStatus?: string | null) => string
   runButton: (name: string) => string
   automationsFailed: (detail: string) => string
+  // /tasks: the overview title, the category names, page line, Back button, empty states, failures.
+  tasks: TasksTexts
   runUsage: string
   automationTriggered: (automationId: string) => string
   automationTriggeredToast: string
@@ -178,6 +193,7 @@ const en: Messages = {
     rename: 'Rename bound Orca chat (/rename <title>)',
     sync: 'Toggle Orca -> TG sync (/sync on|off)',
     automations: 'List & trigger Orca automations',
+    tasks: "List the Orca bot's tasks",
     run: 'Run an automation now (/run <id>)',
     status: 'Show connection and session status'
   },
@@ -229,6 +245,7 @@ const en: Messages = {
           '/rename <new title> - Rename the bound chat',
           '/sync [on|off] - Turn Orca -> Telegram sync on or off',
           '/automations - List and run automations',
+          "/tasks - Browse the Orca bot's tasks by status",
           '/run <id> - Run an automation now',
           '/status - Show connection and chat status'
         ],
@@ -279,6 +296,16 @@ const en: Messages = {
     `${enabled ? 'enabled' : 'disabled'}${lastRunStatus ? `, last run: ${lastRunStatus}` : ''}`,
   runButton: (name) => `▶️ Run: ${name}`,
   automationsFailed: (detail) => `Could not list automations: ${detail}`,
+  tasks: {
+    title: (bot) => `📋 Tasks · ${bot}\nPick a category:`,
+    groups: { needs_you: 'Needs you', in_progress: 'In progress', waiting: 'Waiting', planned: 'Planned', closed: 'Closed', other: 'Other' },
+    page: (page, pages) => `page ${page}/${pages}`,
+    back: '‹ Back',
+    empty: 'No tasks yet. 🎉',
+    groupEmpty: 'Nothing here.',
+    failed: 'Could not get the tasks right now. Try again later.',
+    failedDetail: (detail) => `Could not get the tasks: ${detail}`
+  },
   runUsage: 'Usage: /run <automationId> (see the IDs with /automations, or tap a button there to run one)',
   automationTriggered: (automationId) => `Automation started: ${automationId}`,
   automationTriggeredToast: 'Automation started',
@@ -307,6 +334,7 @@ const ptBR: Messages = {
     rename: 'Renomear a conversa vinculada (/rename <título>)',
     sync: 'Ativar ou desativar a sincronização Orca -> TG (/sync on|off)',
     automations: 'Listar e executar automações do Orca',
+    tasks: 'Listar as tarefas do bot Orca',
     run: 'Executar uma automação agora (/run <id>)',
     status: 'Ver o status da conexão e da conversa'
   },
@@ -359,6 +387,7 @@ const ptBR: Messages = {
           '/rename <novo título> - Renomear a conversa vinculada',
           '/sync [on|off] - Ativar ou desativar a sincronização Orca -> Telegram',
           '/automations - Listar e executar automações',
+          '/tasks - Ver as tarefas do bot Orca por status',
           '/run <id> - Executar uma automação agora',
           '/status - Ver o status da conexão e da conversa'
         ],
@@ -409,6 +438,16 @@ const ptBR: Messages = {
     `${ptOnOff(enabled)}${lastRunStatus ? `, última execução: ${lastRunStatus}` : ''}`,
   runButton: (name) => `▶️ Executar: ${name}`,
   automationsFailed: (detail) => `Falha ao listar as automações: ${detail}`,
+  tasks: {
+    title: (bot) => `📋 Tarefas · ${bot}\nEscolha uma categoria:`,
+    groups: { needs_you: 'Precisa de você', in_progress: 'Em andamento', waiting: 'Aguardando', planned: 'Planejadas', closed: 'Encerradas', other: 'Outras' },
+    page: (page, pages) => `página ${page}/${pages}`,
+    back: '‹ Voltar',
+    empty: 'Nenhuma tarefa por enquanto. 🎉',
+    groupEmpty: 'Nada aqui.',
+    failed: 'Não foi possível obter as tarefas agora. Tente novamente mais tarde.',
+    failedDetail: (detail) => `Não foi possível obter as tarefas: ${detail}`
+  },
   runUsage: 'Uso: /run <automationId> (veja os IDs com /automations ou toque em um botão de lá para executar)',
   automationTriggered: (automationId) => `Automação iniciada: ${automationId}`,
   automationTriggeredToast: 'Automação iniciada',
@@ -436,6 +475,7 @@ const es: Messages = {
     rename: 'Renombrar la conversación vinculada (/rename <título>)',
     sync: 'Activar o desactivar la sincronización Orca -> TG (/sync on|off)',
     automations: 'Listar y ejecutar automatizaciones de Orca',
+    tasks: 'Listar las tareas del bot de Orca',
     run: 'Ejecutar una automatización ahora (/run <id>)',
     status: 'Ver el estado de la conexión y de la conversación'
   },
@@ -488,6 +528,7 @@ const es: Messages = {
           '/rename <nuevo título> - Renombrar la conversación vinculada',
           '/sync [on|off] - Activar o desactivar la sincronización Orca -> Telegram',
           '/automations - Listar y ejecutar automatizaciones',
+          '/tasks - Ver las tareas del bot de Orca por estado',
           '/run <id> - Ejecutar una automatización ahora',
           '/status - Ver el estado de la conexión y de la conversación'
         ],
@@ -538,6 +579,16 @@ const es: Messages = {
     `${esOnOff(enabled)}${lastRunStatus ? `, última ejecución: ${lastRunStatus}` : ''}`,
   runButton: (name) => `▶️ Ejecutar: ${name}`,
   automationsFailed: (detail) => `Error al listar las automatizaciones: ${detail}`,
+  tasks: {
+    title: (bot) => `📋 Tareas · ${bot}\nElige una categoría:`,
+    groups: { needs_you: 'Te necesita', in_progress: 'En curso', waiting: 'En espera', planned: 'Planificadas', closed: 'Cerradas', other: 'Otras' },
+    page: (page, pages) => `página ${page}/${pages}`,
+    back: '‹ Volver',
+    empty: 'Aún no hay tareas. 🎉',
+    groupEmpty: 'No hay nada aquí.',
+    failed: 'No se pudieron obtener las tareas ahora. Inténtalo más tarde.',
+    failedDetail: (detail) => `No se pudieron obtener las tareas: ${detail}`
+  },
   runUsage: 'Uso: /run <automationId> (mira los IDs con /automations o toca un botón allí para ejecutarla)',
   automationTriggered: (automationId) => `Automatización iniciada: ${automationId}`,
   automationTriggeredToast: 'Automatización iniciada',
@@ -565,6 +616,7 @@ const zhCN: Messages = {
     rename: '重命名绑定的 Orca 会话 (/rename <标题>)',
     sync: '开关 Orca -> TG 同步 (/sync on|off)',
     automations: '列出并触发 Orca 自动化任务',
+    tasks: '查看 Orca 机器人的任务',
     run: '立即执行自动化任务 (/run <id>)',
     status: '查看连接与会话状态'
   },
@@ -616,6 +668,7 @@ const zhCN: Messages = {
           '/rename <新标题> - 重命名当前绑定的会话',
           '/sync [on|off] - 开关 Orca 端消息双向同步',
           '/automations - 查看并触发自动化任务',
+          '/tasks - 按状态查看 Orca 机器人的任务',
           '/run <id> - 立即执行指定自动化任务',
           '/status - 查看连接与会话状态'
         ],
@@ -666,6 +719,16 @@ const zhCN: Messages = {
     `${enabled ? '启用' : '停用'}${lastRunStatus ? `，上次：${lastRunStatus}` : ''}`,
   runButton: (name) => `▶️ 运行：${name}`,
   automationsFailed: (detail) => `获取自动化任务失败：${detail}`,
+  tasks: {
+    title: (bot) => `📋 任务 · ${bot}\n请选择分类：`,
+    groups: { needs_you: '需要你处理', in_progress: '进行中', waiting: '等待中', planned: '已计划', closed: '已关闭', other: '其他' },
+    page: (page, pages) => `第 ${page}/${pages} 页`,
+    back: '‹ 返回',
+    empty: '暂时没有任务。🎉',
+    groupEmpty: '这里没有任务。',
+    failed: '现在无法获取任务，请稍后再试。',
+    failedDetail: (detail) => `获取任务失败：${detail}`
+  },
   runUsage: '用法：/run <automationId>（可先用 /automations 查看任务 ID 或直接点击按钮运行）',
   automationTriggered: (automationId) => `已触发自动化任务：${automationId}`,
   automationTriggeredToast: '已触发自动化任务',

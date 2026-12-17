@@ -15,6 +15,7 @@ export type RolePermission =
   | 'rename'
   | 'sync'
   | 'automations'
+  | 'tasks'
   | 'run'
   // [Details] under a failed answer, in a private chat: the technical cause (token masked).
   | 'errorDetails'
@@ -32,6 +33,7 @@ export const ROLE_PERMISSIONS: readonly RolePermission[] = [
   'rename',
   'sync',
   'automations',
+  'tasks',
   'run',
   'errorDetails'
 ]
@@ -64,6 +66,7 @@ export const STRANGER_FORBIDDEN: readonly RolePermission[] = [
   'rename',
   'sync',
   'automations',
+  'tasks',
   'errorDetails',
   'run'
 ]
@@ -74,7 +77,7 @@ export function defaultRoles(): BridgeRole[] {
     {
       id: MEMBER_ROLE_ID,
       name: 'Member',
-      permissions: ['chat', 'status', 'newPrivate'],
+      permissions: ['chat', 'status', 'newPrivate', 'tasks'],
       prompt: '',
       runAutomationIds: null
     },
@@ -187,6 +190,10 @@ export function permissionForCommand(command: string, isGroup: boolean): RolePer
       return 'sync'
     case '/automations':
       return 'automations'
+    case '/tasks':
+    case '/items':
+    case '/todo':
+      return 'tasks'
     case '/run':
       return 'run'
     default:
@@ -194,7 +201,7 @@ export function permissionForCommand(command: string, isGroup: boolean): RolePer
   }
 }
 
-/** The permission an inline button needs, from its callback data (`u:`, `b:`, `c:new`, `c:home`, `s:`, `r:`). */
+/** The permission an inline button needs, from its callback data (`u:`, `b:`, `c:new`, `c:home`, `s:`, `r:`, `t:`). */
 export function permissionForCallback(data: string, isGroup: boolean): RolePermission | null {
   if (data.startsWith('u:')) return 'bots'
   if (data.startsWith('b:')) return isGroup ? 'bindGroup' : 'bindPrivate'
@@ -202,6 +209,7 @@ export function permissionForCallback(data: string, isGroup: boolean): RolePermi
   if (data === 'c:home') return isGroup ? 'homeGroup' : 'homePrivate'
   if (data.startsWith('s:')) return 'sync'
   if (data.startsWith('r:')) return 'run'
+  if (data.startsWith('t:')) return 'tasks'
   // [Try again] re-sends a message to the Orca bot; [Details] shows a failure's technical cause.
   if (data.startsWith('x:')) return 'chat'
   if (data.startsWith('d:')) return 'errorDetails'

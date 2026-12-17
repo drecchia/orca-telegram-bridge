@@ -31,6 +31,16 @@ import {
 } from './orca-bridge'
 import { clipQuoted, telegramMessageContext } from './telegram-context'
 import {
+  GROUP_CLI_STATUS,
+  groupView,
+  itemsOfGroup,
+  overviewView,
+  parseTasksCallback,
+  type BotItem,
+  type TaskGroup,
+  type TasksLabels
+} from './tasks-format'
+import {
   extractAttachments,
   loadLocalAttachment,
   type AttachmentProblem,
@@ -62,6 +72,7 @@ import {
   permissionForCallback,
   permissionForCommand,
   resolveRole,
+  ROLE_PERMISSIONS,
   roleAllows,
   roleMayRun,
   type BridgeRole
@@ -127,6 +138,8 @@ const AUDIT_KEEP_MS = 90 * 24 * 60 * 60 * 1000
 const MAX_AUDIT = 2000
 const AUDIT_PAGE = 500
 const MAX_DETAIL_CHARS = 500
+// /tasks follows nextCursor at most this many times (100 items each) for one category.
+const MAX_TASK_REQUESTS = 10
 const MAX_LOG_DETAILS_CHARS = 3000
 const MAX_STDERR_DETAIL_CHARS = 1500
 const STACK_DETAIL_LINES = 8
@@ -845,6 +858,12 @@ function traceOrcaCli(cli: OrcaCliRunner, tracer: Tracer): OrcaCliRunner {
     listAutomations: () =>
       trace('orca automations list', () => cli.listAutomations(), (list) => `${list.length} automation(s)`),
     runAutomation: (id) => trace(`orca automations run ${id}`, () => cli.runAutomation(id)),
+    listBotItems: (botName, options) =>
+      trace(
+        `orca bot item list --bot ${botName}${options?.status ? ` --status ${options.status}` : options?.all ? ' --all' : ''}${options?.cursor ? ' --cursor …' : ''}`,
+        () => cli.listBotItems(botName, options),
+        (page) => `${page.items.length} item(s)`
+      ),
     sendToBot: (params) =>
       trace(
         `orca orchestration send --to bot:${params.botName} --chat ${params.chatId}`,
@@ -3458,6 +3477,19 @@ export class BridgeRuntime {
       return true
     }
 
+    if (cmd === '/tasks' || cmd === '/items' || cmd === '/todo') {
+      // The overview: one button per category with its count. Everything after is a button that
+      // edits this message; nothing is kept here.
+      try {
+        const view = await this.tasksOverview(binding.botName)
+        await this.safeSendTelegram(token, msg.chat.id, view.text, msg.message_id, false, view.keyboard)
+      } catch (err) {
+        const text = await this.tasksFailure(err, role, msg.chat)
+        await this.safeSendTelegram(token, msg.chat.id, text, msg.message_id)
+      }
+      return true
+    }
+
     if (cmd === '/run') {
       if (!arg) {
         await this.safeSendTelegram(
@@ -3594,6 +3626,11 @@ export class BridgeRuntime {
       return
     }
 
+    if (data.startsWith('t:')) {
+      await this.handleTasksButton(token, cq, binding.botName, data)
+      return
+    }
+
     if (data.startsWith('r:')) {
       const automationId = data.slice(2)
       try {
@@ -3618,6 +3655,88 @@ export class BridgeRuntime {
     }
 
     await this.safeAnswerCallbackQuery(token, cq.id)
+  }
+
+  // ---- /tasks: stateless, every call reads the CLI again ----
+
+  private tasksLabels(): TasksLabels {
+    return this.i18n.tasks
+  }
+
+  private async tasksOverview(botName: string): Promise<{ text: string; keyboard?: TelegramInlineKeyboardMarkup }> {
+    const page = await this.deps.orcaCli.listBotItems(botName)
+    return overviewView(botName, page.counts, this.tasksLabels())
+  }
+
+  // One group's items: the status-filtered list (Other: all of them), following nextCursor, capped.
+  private async tasksGroupItems(botName: string, group: TaskGroup): Promise<BotItem[]> {
+    const items: BotItem[] = []
+    let cursor: string | undefined
+    for (let request = 0; request < MAX_TASK_REQUESTS; request++) {
+      const page = await this.deps.orcaCli.listBotItems(botName, {
+        ...(group === 'other' ? { all: true } : { status: GROUP_CLI_STATUS[group] }),
+        limit: 100,
+        ...(cursor ? { cursor } : {})
+      })
+      items.push(...page.items)
+      if (!page.nextCursor) break
+      cursor = page.nextCursor
+    }
+    return itemsOfGroup(group, items)
+  }
+
+  // The warn log as /automations does; a plain line unless the role may see technical detail.
+  private async tasksFailure(err: unknown, role: BridgeRole, chat: TelegramChat): Promise<string> {
+    const message = err instanceof Error ? err.message : String(err)
+    await this.appendLog('warn', 'orca-cli', `Listing Orca tasks failed: ${message}`, describeError(err, { tgChatId: String(chat.id) }))
+    this.emitState()
+    // Technical detail like [Details]: only in a private chat, and only for a role that has errorDetails.
+    return !isGroupChat(chat) && roleAllows(role, 'errorDetails')
+      ? this.i18n.tasks.failedDetail(truncateText(this.redact(message), MAX_DETAIL_CHARS))
+      : this.i18n.tasks.failed
+  }
+
+  private async handleTasksButton(
+    token: string,
+    cq: TelegramCallbackQuery,
+    botName: string,
+    data: string
+  ): Promise<void> {
+    const msg = cq.message
+    if (!msg) return
+    const tgChatId = String(msg.chat.id)
+    const role = this.roleOf(String(cq.from.id), msg.chat)
+    const target = parseTasksCallback(data)
+    // A malformed button (not one this bridge made) shows the overview.
+    try {
+      let view: { text: string; keyboard?: TelegramInlineKeyboardMarkup }
+      if (target?.kind === 'group') {
+        const items = await this.tasksGroupItems(botName, target.group)
+        view = groupView(
+          target.group,
+          items,
+          target.page,
+          { showQuestion: role.id === FULL_ROLE_ID, redact: (text) => this.redact(text) },
+          this.tasksLabels()
+        )
+      } else {
+        view = await this.tasksOverview(botName)
+      }
+      try {
+        await this.deps.telegram.editMessageText(
+          token,
+          { chatId: msg.chat.id, messageId: msg.message_id, text: view.text, replyMarkup: view.keyboard },
+          { proxyUrl: this.config.proxyUrl, timeoutMs: 15_000 }
+        )
+      } catch (err) {
+        // Tapping what is already shown changes nothing; Telegram calls that an error.
+        if (!(err instanceof Error && /not modified/i.test(err.message))) throw err
+      }
+      await this.safeAnswerCallbackQuery(token, cq.id)
+    } catch (err) {
+      const text = await this.tasksFailure(err, role, msg.chat)
+      await this.safeAnswerCallbackQuery(token, cq.id, text.slice(0, 190), true)
+    }
   }
 
   private async resetChatSessionForBinding(tgChatId: string, binding: ChatBinding): Promise<void> {
@@ -4691,6 +4810,8 @@ function isRepeatedFailure(failures: Map<string, string>, site: string, err: unk
 // Set before the 0.4.0 settings are copied into "Bridge 1" and cleared last, so a start after a
 // crash in the middle resumes the same bridge instead of making a second one.
 const STORAGE_MIGRATION_ID = 'migration.bridgeId'
+// Set once the built-in Member roles of existing bridges have been given 'tasks'.
+const STORAGE_TASKS_MIGRATION = 'migration.tasksPermission'
 
 // Runs every bridge side by side and owns what they share: the bridge list, the Orca bot list,
 // the log, debug logging, the status bar and the panel requests.
@@ -4793,7 +4914,11 @@ export class BridgeManager {
 
   private async loadBridges(): Promise<StoredBridge[]> {
     const saved = await this.orca.storage.get(STORAGE_BRIDGES)
-    if (!Array.isArray(saved)) return [await this.migrateLegacy()]
+    if (!Array.isArray(saved)) {
+      // Nothing saved yet: the default Member role already has 'tasks'.
+      await this.orca.storage.set(STORAGE_TASKS_MIGRATION, true)
+      return [await this.migrateLegacy()]
+    }
     // A migration that stopped after recording the bridge still has old keys to delete.
     if (typeof (await this.orca.storage.get(STORAGE_MIGRATION_ID)) === 'string') {
       await this.dropLegacy()
@@ -4804,6 +4929,18 @@ export class BridgeManager {
       const id = raw.id
       if (typeof id !== 'string' || !id || bridges.some((b) => b.id === id)) continue
       bridges.push(readStoredBridge(raw, id, `Bridge ${i + 1}`))
+    }
+    // 0.21: /tasks. A Member saved before it gets the permission once; after that the owner's choice stays.
+    if ((await this.orca.storage.get(STORAGE_TASKS_MIGRATION)) !== true) {
+      for (const b of bridges) {
+        b.roles = b.roles.map((r) =>
+          r.id === MEMBER_ROLE_ID && !r.permissions.includes('tasks')
+            ? { ...r, permissions: ROLE_PERMISSIONS.filter((p) => p === 'tasks' || r.permissions.includes(p)) }
+            : r
+        )
+      }
+      await this.orca.storage.set(STORAGE_BRIDGES, toPlainJson(bridges))
+      await this.orca.storage.set(STORAGE_TASKS_MIGRATION, true)
     }
     return bridges
   }

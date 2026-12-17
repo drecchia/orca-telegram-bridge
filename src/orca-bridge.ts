@@ -5,6 +5,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { BotSummary, GroupReply } from './protocol'
+import { parseBotItemPage, type BotItemPage } from './tasks-format'
 
 export type OrcaChatSummary = {
   id: string
@@ -50,6 +51,8 @@ export interface OrcaCliRunner {
   renameChat(sessionId: string, name: string): Promise<void>
   listAutomations(): Promise<OrcaAutomationSummary[]>
   runAutomation(id: string): Promise<void>
+  // `orca bot item list`: counts per status plus one page of items (number, title, status, question only).
+  listBotItems(botName: string, options?: { status?: string; all?: boolean; limit?: number; cursor?: string }): Promise<BotItemPage>
   openPanel(pluginKey: string, panelId: string): Promise<void>
   listPlugins(): Promise<OrcaPluginSummary[]>
   sendToBot(params: {
@@ -455,6 +458,14 @@ export function createOrcaCliRunner(): OrcaCliRunner {
         name,
         '--json'
       ])
+    },
+    async listBotItems(botName, options = {}) {
+      const args = ['bot', 'item', 'list', '--bot', botName]
+      if (options.status) args.push('--status', options.status)
+      else if (options.all) args.push('--all')
+      if (options.limit) args.push('--limit', String(options.limit))
+      if (options.cursor) args.push('--cursor', options.cursor)
+      return parseBotItemPage(await runOrcaJson<unknown>([...args, '--json']))
     },
     async listAutomations() {
       const result = await runOrcaJson<{
