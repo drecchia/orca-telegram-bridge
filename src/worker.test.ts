@@ -6983,7 +6983,7 @@ test('a Member role saved before /tasks gets the permission once; unchecking it 
   } finally {
     await first.worker.deactivate()
   }
-  // The key is set now: a later load keeps an owner's choice.
+  // The key is set now: a later load keeps an admin's choice.
   const data = host.data()
   const owner = (data.storage.bridges as { roles: BridgeRole[] }[]).map((b) => ({
     ...b,

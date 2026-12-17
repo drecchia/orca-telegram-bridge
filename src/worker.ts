@@ -5173,7 +5173,7 @@ export class BridgeManager {
       if (typeof id !== 'string' || !id || bridges.some((b) => b.id === id)) continue
       bridges.push(readStoredBridge(raw, id, `Bridge ${i + 1}`))
     }
-    // 0.21: /tasks. A Member saved before it gets the permission once; after that the owner's choice stays.
+    // 0.21: /tasks. A Member saved before it gets the permission once; after that an admin's choice stays.
     if ((await this.orca.storage.get(STORAGE_TASKS_MIGRATION)) !== true) {
       for (const b of bridges) {
         b.roles = b.roles.map((r) =>
@@ -5185,7 +5185,7 @@ export class BridgeManager {
       await this.orca.storage.set(STORAGE_BRIDGES, toPlainJson(bridges))
       await this.orca.storage.set(STORAGE_TASKS_MIGRATION, true)
     }
-    // Done / Cancel from /tasks (owner decision: Members too). A Member saved before it gets the permission once; after that the owner's choice stays.
+    // Done / Cancel from /tasks (by default, Members too). A Member saved before it gets the permission once; after that an admin's choice stays.
     if ((await this.orca.storage.get(STORAGE_TASK_ACTIONS_MIGRATION)) !== true) {
       for (const b of bridges) {
         b.roles = b.roles.map((r) =>

@@ -643,7 +643,7 @@ function summaryBlocks(d: TaskDetail, safe: (text: string, max: number) => strin
 /**
  * Whether an option is a button in a table cell (a `RichText` may hold a `button`, so a cell may: docs, "RichText" and
  * "RichTextButton"; never seen live) or the fallback layout: a numbered list in the box and numbered buttons
- * (`1 · Red`) right under it. One switch, so the owner's live test can flip it.
+ * (`1 · Red`) right under it. One switch, so it can be flipped.
  */
 export const OPTION_BUTTONS_IN_TABLE = true
 

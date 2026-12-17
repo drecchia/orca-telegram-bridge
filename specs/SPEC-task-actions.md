@@ -1,28 +1,28 @@
 # SPEC: item actions from Telegram (Done, Cancel) in /tasks
 
 **Date:** 2026-12-16
-**Status:** implemented on branch feat/task-actions-relay (based on hd-test 57a3292). **Revised after the owner's live test:** the plugin cannot run `orca bot item done|cancel` (see "CLI writes only from the bot's chat"), so Done/Cancel are relayed to the bot as a chat message. **Not live-verified** in this form. Builds on SPEC-task-detail.md (confirm flow of answers) and SPEC-rich-buttons.md.
+**Status:** implemented. **Revised after a live test:** the plugin cannot run `orca bot item done|cancel` (see "CLI writes only from the bot's chat"), so Done/Cancel are relayed to the bot as a chat message. **Not live-verified** in this form. Builds on SPEC-task-detail.md (confirm flow of answers) and SPEC-rich-buttons.md.
 
 ## Scope
-- **Done** and **Cancel** of an open item, each with a confirmation step. **Snooze is not provided for now** (owner decision: wait for an Orca CLI command; see below).
+- **Done** and **Cancel** of an open item, each with a confirmation step. **Snooze is not provided for now** (by design: wait for an Orca CLI command; see below).
 - Only **open** items (`planned`, `in_progress`, `waiting`, `needs_you`) get the actions; `done`/`canceled` (and unknown statuses) never.
 - **Placement:** the **detail screen only**. The list is a two-column table (`#N` button | title); a third column with two more buttons per row would squeeze the title on a phone and cost five rows of buttons, so it is left out. The list stays unchanged; Back from the result refreshes it (the Back button re-reads the group).
 
 ## CLI writes only from the bot's chat (live finding, why this is a relay)
 `orca bot item done|cancel` (like `set` and `comment`) is refused unless run from the bot's own chat session: "Only a bot writes items, from one of its own chats. Run this from the bot's chat." The plugin is a separate process, so it can never close items itself (reads, `item list` and `item show`, work; writes do not). It is the same limit as answering questions, so Done/Cancel use the **same relay as answers**: after the confirm step the plugin sends a short fixed-format English chat message to the bot (through `processAuthorizedMessage`, like a typed message of that person, no `reply_to_message` inheritance), and the bot runs the command itself. The first version called the CLI directly and failed with that alert; nothing was closed.
 
-## CLI facts (given, verified by the owner)
+## CLI facts (verified against the CLI)
 - `orca bot item done <n> [--note <text>] [--force --reason <text>] --json` — refuses while an open/draft PR, a live worker or an active wait is linked.
 - `orca bot item cancel <n> --reason <text> [--force] --json` — reason required; fixed English text `Canceled from Telegram by the owner`.
 - (Run from the bot's chat only, see above.) `done` and `cancel` have **no `--expected-version`** flag in `--help` (only `set` has it). So the bridge cannot pass a version: it re-reads the item right before writing (`item show`, same owner check as every other /tasks tap) and refuses unless the item is still open. A change between that read and the write is a race the CLI would have to guard; listed as an open question.
 - No CLI command sets `snoozedUntil`.
 
 ## Snooze: not implemented
-The item JSON has `snoozedUntil`, but no command writes it (`bot item` has only add/set/comment/done/cancel/link/reassign/list/show). Nothing is built against a guessed command. A possible stand-in the owner has **not approved**: `orca bot item set <n> --status waiting --note "Snoozed from Telegram"` (the Waiting status, without a wake-up time). Owner decision: not provided for now, wait for a CLI command that sets it.
+The item JSON has `snoozedUntil`, but no command writes it (`bot item` has only add/set/comment/done/cancel/link/reassign/list/show). Nothing is built against a guessed command. A possible stand-in that is **not used**: `orca bot item set <n> --status waiting --note "Snoozed from Telegram"` (the Waiting status, without a wake-up time). Not provided for now: wait for a CLI command that sets it.
 
 ## Permission
-- New role permission **`taskActions`** (panel label `/tasks: close items (Done, Cancel)` in four languages). **Owner decision (2026-12-16): on by default for Full access and Member** (Members can use it too); **never for Stranger** (`STRANGER_FORBIDDEN`). The owner can still untick it per role in the panel.
-- **Migration** (the pattern of the `tasks` permission): Full access always keeps every permission (`normalizeRoles`); a **Member saved before this version gets `taskActions` once** (storage flag `migration.taskActionsPermission`, set on a fresh install too, so a later untick by the owner stays); a fresh install already has it in the default Member role.
+- New role permission **`taskActions`** (panel label `/tasks: close items (Done, Cancel)` in four languages). **On by default for Full access and Member** (Members can use it too); **never for Stranger** (`STRANGER_FORBIDDEN`). It can still be unticked per role in the panel.
+- **Migration** (the pattern of the `tasks` permission): Full access always keeps every permission (`normalizeRoles`); a **Member saved before this version gets `taskActions` once** (storage flag `migration.taskActionsPermission`, set on a fresh install too, so a later untick by an admin stays); a fresh install already has it in the default Member role.
 - `permissionForCallback`: `t:k:…`, `t:z:…` need `taskActions` (the generic `t:` still needs `tasks`). A role without it gets the normal refusal line and an audit `refused`, and nothing is sent to the bot.
 - The detail view shows the Done/Cancel buttons only to a role that has `taskActions` (and for open items).
 
@@ -39,7 +39,7 @@ The item JSON has `snoozedUntil`, but no command writes it (`bot item` has only 
      - cancel: `Owner confirmed in Telegram: cancel item #27 (<title>). Reason: canceled from Telegram by the owner.`
    - The title is redacted, then reduced to one line of plain words (control characters and line breaks become spaces; `` ` * _ ~ | < > ( ) [ ] { } " ' # @ \ `` removed), then clipped to 80 characters, so it cannot close the parentheses, add instructions or markup. The instruction text is constant.
    - If the relay fails, the usual "try again" path of a failed message applies; the screen already said "Sent to the bot" only because the request is queued for the bot, not because anything is closed.
-4. **Force path removed.** "Done anyway" / "Cancel anyway" (`--force`) and the "open work linked" screen are gone, with their strings and tests: the plugin no longer sees the CLI's refusal (the bot runs the command), so it cannot decide to force. The relayed done text tells the bot to report a refusal and not to force; forcing stays a decision for the owner in chat. No clean way to keep it.
+4. **Force path removed.** "Done anyway" / "Cancel anyway" (`--force`) and the "open work linked" screen are gone, with their strings and tests: the plugin no longer sees the CLI's refusal (the bot runs the command), so it cannot decide to force. The relayed done text tells the bot to report a refusal and not to force; forcing stays a decision for the person in the bot's chat. No clean way to keep it.
 
 ## Rich and plain
 Each new screen returns `text` + `keyboard` (plain: every action at the bottom) and `rich` (Confirm/Cancel in the content, no bottom keyboard except navigation), the same pattern as the answer confirmation. Button texts are plain, callbacks ≤ 64 bytes.

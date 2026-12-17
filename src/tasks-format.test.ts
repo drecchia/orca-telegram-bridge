@@ -583,11 +583,11 @@ test('rich detail: not shrunk to 4096 (1500-char comments, a 10-event window), a
 
 // ---- question comments: options as a list (e351 of a real item) ----
 const E351 =
-  'Review found no severe problems.\n\nFix the 3 minor findings and merge into hd-test for live testing?\n   - Yes, fix, merge and update the plugin (recommended) (recommended)\n   - Merge as is, fix later\n   - Not yet'
+  'Review found no severe problems.\n\nFix the 3 minor findings and merge into main for release?\n   - Yes, fix, merge and update the plugin (recommended) (recommended)\n   - Merge as is, fix later\n   - Not yet'
 
 test('parseAskComment: multi-line and collapsed one-line forms, recommended once; no match = null', () => {
   const want = {
-    lead: 'Review found no severe problems. Fix the 3 minor findings and merge into hd-test for live testing?',
+    lead: 'Review found no severe problems. Fix the 3 minor findings and merge into main for release?',
     options: [
       { label: 'Yes, fix, merge and update the plugin', recommended: true },
       { label: 'Merge as is, fix later', recommended: false },
@@ -607,7 +607,7 @@ test('detail view: a question comment shows the question, then one option per li
   const view = detailView(detail, null, { group: 'needs_you', page: 1 }, { redact }, labels)
   const lines = view.text.split('\n')
   const i = lines.findIndex((x) => x.includes('💬 bot: Review found'))
-  assert.ok(lines[i].endsWith('live testing?'))
+  assert.ok(lines[i].endsWith('release?'))
   assert.deepEqual(lines.slice(i + 1, i + 4), ['   • Yes, fix, merge and update the plugin ⭐', '   • Merge as is, fix later', '   • Not yet'])
   assert.ok(!view.text.includes('(recommended)'))
   assert.ok(lines.some((x) => x.endsWith('💬 bot: Plain - text')))

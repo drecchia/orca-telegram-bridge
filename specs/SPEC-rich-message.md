@@ -1,7 +1,7 @@
 # SPEC: Telegram rich messages (`sendRichMessage`) in the bridge
 
 **Date:** 2026-12-15
-**Status:** implemented for /tasks and the helper on branch feat/rich-message (based on hd-test: /tasks + task detail); bot answers are a follow-up (see "Bot answers"). The owner will test live; nothing here was ever sent to a real Telegram chat.
+**Status:** implemented for /tasks and the helper; bot answers are a follow-up (see "Bot answers"). Not live-verified by the tests: the real Telegram API is never called.
 **Source of truth:** https://core.telegram.org/bots/api (Bot API 10.3+, "Rich Message Formatting Options", `InputRichMessage`, `sendRichMessage`, `editMessageText`), re-read on 2026-12-15. Quoted facts below are from there; anything not in the docs is listed under "Unverified".
 
 ## Facts from the docs that this design relies on
@@ -18,7 +18,7 @@
 2. **`markdown` only for the bot's own answers** (an LLM's GFM), behind a sanitizer, as a follow-up (see "Bot answers").
 3. **Old path stays as the fallback.** Every view keeps its current plain `text` (4096-safe, unchanged logic) next to the new blocks. When Telegram refuses the rich method, the same screen goes out as today.
 4. **`reply_markup` is unchanged**: the same inline keyboard and callback data (`t:…`) under the rich message. Callback queries from a rich message carry the same `message` / `chat` / `from`, so `handleTasksButton`, `parseTasksCallback` and the stateless anchors do not change. **Superseded in part by SPEC-rich-buttons.md:** task rows and answer options now use `buttons` blocks in the rich rendering. Originally the `buttons` block (`tg-button`) was **not** used: it would duplicate the keyboard and the doc does not say how a callback from such a button reaches `callback_query.message` (unverified).
-5. **`skip_entity_detection: true` on every message the bridge builds** (/tasks), so that a task title containing `@someone`, `/command`, `#tag`, a URL, a phone or a card number is not turned into a mention, command, link or notification. Cost: a URL in a task comment is no longer tappable. The owner can flip this (open question).
+5. **`skip_entity_detection: true` on every message the bridge builds** (/tasks), so that a task title containing `@someone`, `/command`, `#tag`, a URL, a phone or a card number is not turned into a mention, command, link or notification. Cost: a URL in a task comment is no longer tappable. This is a switch that can be flipped (open question).
 6. No `parse_mode`, no `media`, no `is_rtl` (no RTL detection today).
 
 ## The helper (`src/telegram-api.ts`)
@@ -88,7 +88,7 @@ Why it is not in this change: the answer is LLM text, and Rich Markdown "can con
 6. Whether groups, forum topics (`message_thread_id`; the bridge sends none today) and channels accept it.
 7. Whether rich messages count differently for rate limits.
 
-## Open questions for the owner
+## Open questions
 1. Should the rich path be a bridge setting (panel checkbox "Rich messages", default on/off), or stay a constant with only the automatic fallback?
 2. `skip_entity_detection: true` for /tasks: OK that task URLs are not tappable?
 3. Tables for the group list and activity: keep, or prefer plain lists once seen on a phone?

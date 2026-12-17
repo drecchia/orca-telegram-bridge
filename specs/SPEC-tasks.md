@@ -1,7 +1,7 @@
 # SPEC: /tasks — browse the Orca bot's tasks (items) from Telegram
 
 **Date:** 2026-12-15
-**Status:** implemented on branch feat/tasks-command. Owner decisions: inline keyboard only, no cache and no server-side state, no arguments; new role permission `tasks`; Member sees number + title only; Full access also sees the `question` of Needs you items. **Superseded by SPEC-task-detail.md rev 2: one tier, everyone with `tasks` sees the same, and the list is numbered with a button grid.**
+**Status:** implemented. Decisions: inline keyboard only, no cache and no server-side state, no arguments; new role permission `tasks`; Member sees number + title only; Full access also sees the `question` of Needs you items. **Superseded by SPEC-task-detail.md rev 2: one tier, everyone with `tasks` sees the same, and the list is numbered with a button grid.**
 
 ## What it does
 `/tasks` (aliases `/items`, `/todo`; only `/tasks` is in the `/` menu) shows the tasks Orca tracks for the bridge's Orca bot (`orca bot item …`), grouped by status, as an inline keyboard that edits one message.
@@ -28,9 +28,9 @@
 ## Role permission
 - New `RolePermission` `tasks`, labelled "/tasks" in the panel's Roles editor (4 languages).
 - **Full access** always has it. **Member** has it by default (`defaultRoles`). **Stranger** never has it (`STRANGER_FORBIDDEN`: Stranger can be anyone on Telegram).
-- **Migration:** a Member role saved before this release lacks `tasks`. Once, when bridges are loaded and the plugin storage key `migration.tasksPermission` is not set, `tasks` is added to the built-in Member role of every stored bridge, the list is saved and the key set. After that the owner's choice (unchecking it) is kept. Custom roles are not touched.
+- **Migration:** a Member role saved before this release lacks `tasks`. Once, when bridges are loaded and the plugin storage key `migration.tasksPermission` is not set, `tasks` is added to the built-in Member role of every stored bridge, the list is saved and the key set. After that an admin's choice (unchecking it) is kept. Custom roles are not touched.
 - `permissionForCommand`: `/tasks`, `/items`, `/todo` → `tasks`. They must be mapped, or the aliases would go to the Orca bot as chat.
-- **Groups:** one permission for private and group chats (owner's decision). **Risk to note:** in a group, a Member (or a group id listed as Member) lets everyone in that group see the titles of the bot's tasks, and a group message is visible to all members. The owner can uncheck `/tasks` for the role used for groups.
+- **Groups:** one permission for private and group chats (by design). **Risk to note:** in a group, a Member (or a group id listed as Member) lets everyone in that group see the titles of the bot's tasks, and a group message is visible to all members. An admin can uncheck `/tasks` for the role used for groups.
 
 ## What is shown (whitelist)
 - The CLI output is parsed through a whitelist: only `number`, `title`, `status`, `question` are ever read from an item; `counts` and `nextCursor` from the result. `description`, `doneMeans`, `closeNote`, `wait`, `links`, `chat`, `owner`/`assignee`, `uid` and anything the CLI adds later never reach the bridge's output, for any role.

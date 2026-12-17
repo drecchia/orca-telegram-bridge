@@ -1,12 +1,12 @@
 # SPEC: /tasks level 3 — task detail (summary, activity, refresh)
 
 **Date:** 2026-12-15
-**Status:** revision 2, implemented on branch feat/task-detail. Builds on SPEC-tasks.md (feat/tasks-command, e84caa0). Owner decisions of this round override revision 1 and SPEC-tasks.md where they differ (see "Owner decisions").
-**Answering the question from Telegram (revision 3):** the Orca CLI cannot answer as the owner (verified, see "Answering"), so the owner decided to **relay the answer to the Orca bot as a chat message**, through the bridge's normal path for a Telegram user's message. It is a *relayed* answer: the bot is asked to record it on the item; it is not the Orca UI's formal answer button.
+**Status:** revision 2, implemented. Builds on SPEC-tasks.md. The decisions of this revision override revision 1 and SPEC-tasks.md where they differ (see "Decisions").
+**Answering the question from Telegram (revision 3):** the Orca CLI cannot answer as the owner (verified, see "Answering"), so the design is to **relay the answer to the Orca bot as a chat message**, through the bridge's normal path for a Telegram user's message. It is a *relayed* answer: the bot is asked to record it on the item; it is not the Orca UI's formal answer button.
 
 > Rich rendering: the task buttons (level 2) and the answer options (level 3) are in-content `buttons` blocks, see SPEC-rich-buttons.md; the plain rendering described here is the fallback and is unchanged.
 
-## Owner decisions (this round)
+## Decisions (this revision)
 1. **One tier.** Member and Full access see the SAME information: everyone with the `tasks` permission. Groups behave like private chats. The only thing never shown is internal ids: `uid`, bot ids, chat ids, `madeBy`, event/dispatch refs, device ids. (This also replaces SPEC-tasks' "Full access also sees the question" rule: level 2 now shows the question snippet to everyone.)
 2. **UI.** Level 2 keeps text lines (`1. #31 Title`) plus a numbered button grid (one row of 5, 5 tasks per page), then `‹ page n/m ›` and `‹ Back`. Level 3 edits the same message: summary, then the latest 10 events chat-style (newest last); buttons `‹ older` `newer ›`, `🔄 Refresh`, `‹ Back` to the list page it came from. No cache, no server-side state, stateless callbacks anchored by event id.
 3. **Answering from Telegram:** designed, blocked by the CLI, left as an open question.
@@ -21,7 +21,7 @@ Commands the bridge runs, all read-only, bot name from the chat binding:
 - `orca bot item list --bot <bot> [--status …|--all] [--limit 100] [--cursor …] --json` (levels 1–2, as before).
 - `orca bot item show <number> --json` → `result: { item, events }`. `orca bot item show <number> --after <eventId> --json` → same shape, only events after that id (verified: `show 27 --after e312` → `e313`, `e314`). **Not used**: older windows need the whole list and the whole answer is small (~11 KB for 36 events).
 - `orca bot item show 99999 --json` → `ok:false, error.code "not_found", message "No item 99999 on this computer. …"`. The bridge maps a message matching `/No item \d+|not.?found/i` to "task not available".
-- `show` is **not scoped to a bot** ("Numbers are per computer"; the machine has 5 bots). The bridge therefore compares `item.owner.botId` with the binding's bot id and treats a mismatch as not available. The id is read for this check only and never shown.
+- `show` is **not scoped to a bot** ("Numbers are per computer"; the machine can have several bots). The bridge therefore compares `item.owner.botId` with the binding's bot id and treats a mismatch as not available. The id is read for this check only and never shown.
 
 **Finding on level 2 (bug in the previous round):** in `orca bot item list --json` and in `show`, `item.question` is an **object** `{eventId, text, gist, decisions:[{question, replies:[{label, recommended}]}]}` (null when none), not a string. The old parser read only strings, so the question snippet never appeared on real data. Revision 2 reads `gist` (else `text`) from the object and still accepts a plain string (in the list and in the detail). A `linked` event with no links is dropped. `/help` mentions the detail in all four languages.
 
@@ -92,7 +92,7 @@ Flow:
 1. `t:a`: permission `tasks` (every `t:` callback). Re-run `orca bot item show <n> --json` (no cache), run the **answer check** below, and on success edit the same message into `Answer '<option>' on #<n> <title>?` with `[Confirm] [Cancel]`. No side effect.
 2. `t:y`: re-run the show and the same answer check (never trusting the first one). On success: answer the tap with a short toast, edit the message to `📨 Sent your answer to the bot: '<option>'` (one button, back to the detail), then send the answer through `processAuthorizedMessage` with a synthetic message from the tapper (the same path as a typed Telegram message: sender label, role prompt, working line, reply forwarded to the chat, "Try again" on failure), text: `Answer to the question on item #<n> (<title>)[ — "<decision prompt>"]: <exact option label>. Please record it on the item.` (English, plain; title and prompt collapsed to one line, clipped; the bot answers in the chat's language). When the bot's turn ends the detail is refreshed (best effort).
 3. **Answer check** (both steps): the item exists and `owner.botId` is the bound bot; its `question` exists and its `eventId` equals the callback's; the status is `needs_you`; decision and option indexes exist. Otherwise: nothing is sent, the tap is answered with a clear alert ("This question changed or was already answered."), the detail is refreshed (gone/other bot: the "not available" view), and the refusal is audited.
-- Permission: any role with `tasks` may answer (owner decision, same as Full access); it does not need `chat`. Groups behave the same as private chats.
+- Permission: any role with `tasks` may answer (by design, same as Full access); it does not need `chat`. Groups behave the same as private chats.
 - Audit: new action `answer` (panel label in 4 languages): `done` with target `#<n>` after the relay is started, `refused` with `#<n>` when the check fails. The option text is not logged or audited.
 - Not prevented: a second tap after the first sends again while the item is still "Needs you" (the bridge keeps no state); the first tap replaces the buttons with the "sent" notice to make that unlikely, and the bot can see both messages.
 
@@ -106,7 +106,7 @@ No change: `tasks` covers all levels. README: Members and everyone with `tasks` 
 `src/tasks-format.ts` (detail parser, view, windows, callbacks, level-2 numbered grid), `src/orca-bridge.ts` (`showBotItem`), `src/worker.ts` (routing, the `FULL_ROLE_ID` question gate removed), `src/i18n.ts`, READMEs, tests in `src/tasks-format.test.ts`, `src/worker.test.ts`, `src/orca-bridge.test.ts` (mock runner method).
 
 ## Risks
-- **Group exposure:** everyone in a group with `tasks` sees comments, questions, doneMeans. Owner accepted it; mitigation is the permission checkbox (README says so).
+- **Group exposure:** everyone in a group with `tasks` sees comments, questions, doneMeans. Accepted by design; mitigation is the permission checkbox (README says so).
 - **Secrets in comments:** best-effort redaction (`this.redact`) before and after clipping; worker reports and `ask` bodies are never read.
 - **Long text / 4096 limit:** clips, window trimming, hard clip.
 - **Cross-bot:** owner id check; digits-only numbers.
@@ -123,7 +123,7 @@ No change: `tasks` covers all levels. README: Members and everyone with `tasks` 
 7. [x] i18n in 4 languages; READMEs; typecheck, doc-check and the full suite pass.
 8. [x] Answer buttons with confirmation, relayed to the bot as a chat message; stale-question, wrong-bot and permission checks; audit.
 
-## Open questions for the owner
+## Open questions
 1. A relayed answer leaves the item "Needs you" until the bot records it. Should the bridge also tell the bot to use a specific command, or is the plain request enough?
 2. `description` is shown (400 chars) because "everything else the CLI gives" is allowed; say if it should stay hidden.
 3. Events show the actor as "owner" for the owner's comments; there is no way to say "you".

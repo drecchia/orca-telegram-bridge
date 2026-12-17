@@ -16,7 +16,7 @@ export type RolePermission =
   | 'sync'
   | 'automations'
   | 'tasks'
-  // Done / Cancel of a task from /tasks. On by default for Full access and Member (owner decision), never Stranger.
+  // Done / Cancel of a task from /tasks. On by default for Full access and Member (by default), never Stranger.
   | 'taskActions'
   | 'run'
   // [Details] under a failed answer, in a private chat: the technical cause (token masked).
