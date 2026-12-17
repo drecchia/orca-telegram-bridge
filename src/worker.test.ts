@@ -7118,3 +7118,129 @@ test('task detail needs the tasks permission before the CLI runs; a CLI failure 
     assert.deepEqual(deps.answeredCallbacks.at(-1), { callbackQueryId: 'cb-4', text: undefined, showAlert: false })
   }, failing)
 })
+
+// ---- /tasks: answering a question (relayed to the Orca bot as a chat message) ----
+
+const askedShow = (number: number, eventId = 'e50', extra: Record<string, unknown> = {}) =>
+  showOf(number, { botId: 'bot-1', name: 'Assistant' }, {
+    status: 'needs_you',
+    question: {
+      eventId,
+      text: 'Merge it?\n - Yes, merge\n - Not yet',
+      gist: 'Review done.',
+      decisions: [{ question: 'Merge it?', replies: [{ label: 'Yes, merge', recommended: true }, { label: 'Not yet', recommended: false }] }]
+    },
+    ...extra
+  })
+
+test('answering: an option button asks for confirmation first, with no side effect; Cancel returns to the detail', async () => {
+  await withRoles({ allowedUserIds: '43', roleAssignments: { '43': 'member' } }, async (controller, deps, manager) => {
+    deps.taskShows.set(7, askedShow(7))
+    await within(controller.handleIncomingUpdate(buttonUpdate(1, 43, 43, 't:i:7:needs_you:0')), 'detail')
+    const detail = deps.editedMessages.at(-1)!
+    assert.deepEqual(detail.replyMarkup?.inline_keyboard.slice(0, 2).map((r) => [r[0].text, r[0].callback_data]), [
+      ['Yes, merge', 't:a:7:needs_you:0:e50:0:0'],
+      ['Not yet', 't:a:7:needs_you:0:e50:0:1']
+    ])
+    await within(controller.handleIncomingUpdate(buttonUpdate(2, 43, 43, 't:a:7:needs_you:0:e50:0:1')), 'ask')
+    const ask = deps.editedMessages.at(-1)!
+    assert.equal(ask.text, "Answer 'Not yet' on #7 Task 7?")
+    assert.deepEqual(ask.replyMarkup?.inline_keyboard, [[
+      { text: t('en').tasks.detail.confirm, callback_data: 't:y:7:needs_you:0:e50:0:1' },
+      { text: t('en').tasks.detail.cancel, callback_data: 't:i:7:needs_you:0' }
+    ]])
+    assert.equal(deps.sentToBots.length, 0)
+    assert.equal(manager.listAudit({}).total, 0)
+    await within(controller.handleIncomingUpdate(buttonUpdate(3, 43, 43, 't:i:7:needs_you:0')), 'cancel')
+    assert.equal(deps.editedMessages.at(-1)!.text, detail.text)
+    assert.equal(deps.sentToBots.length, 0)
+  })
+})
+
+test('answering: Confirm re-checks, relays the answer to the bot like a typed message, audits it, and refreshes the detail; same in a group', async () => {
+  await withRoles({ allowedUserIds: '42, 43', roleAssignments: { '42': 'full', '43': 'member' } }, async (controller, deps, manager) => {
+    deps.taskShows.set(7, askedShow(7))
+    await within(controller.handleIncomingUpdate(buttonUpdate(1, 43, 43, 't:y:7:needs_you:0:e50:0:0')), 'confirm')
+    assert.equal(deps.showCalls.length, 2) // re-read for the check, and again for the final refresh: nothing cached
+    assert.equal(deps.sentToBots.length, 1)
+    const body = deps.sentToBots[0].body
+    assert.ok(body.endsWith('Answer to the question on item #7 (Task 7): Yes, merge. Please record it on the item.'), body)
+    assert.equal(deps.sentToBots[0].botName, 'Assistant')
+    assert.ok(deps.answeredCallbacks.some((c) => c.callbackQueryId === 'cb-1' && c.text === t('en').tasks.detail.sentToast))
+    assert.ok(deps.editedMessages.some((e) => e.text === "📨 Sent your answer to the bot: 'Yes, merge'"))
+    assert.match(deps.editedMessages.at(-1)!.text, /^#7 Task 7/) // refreshed at the end
+    assert.deepEqual(manager.listAudit({}).entries.map((e) => [e.action, e.target, e.result, e.roleName]), [['answer', '#7', 'done', 'Member']])
+    assert.ok(!JSON.stringify(manager.listAudit({}).entries).includes('Yes, merge'))
+
+    // A group behaves the same, for the tapper's own role.
+    await within(controller.handleIncomingUpdate(buttonUpdate(2, 42, GROUP_ID, 't:y:7:needs_you:0:e50:0:1')), 'group confirm')
+    assert.equal(deps.sentToBots.length, 2)
+    assert.ok(deps.sentToBots[1].body.endsWith('Task 7): Not yet. Please record it on the item.'))
+  })
+})
+
+test('answering: a changed question, a changed status, a missing option or another bot is refused, nothing is sent, and the refusal is audited', async () => {
+  await withRoles({ allowedUserIds: '43', roleAssignments: { '43': 'member' } }, async (controller, deps, manager) => {
+    const stale = t('en').tasks.detail.staleQuestion
+    deps.taskShows.set(7, askedShow(7, 'e51')) // the question moved on since the button was made
+    for (const [n, data] of [[1, 't:a:7:needs_you:0:e50:0:0'], [2, 't:y:7:needs_you:0:e50:0:0']] as const) {
+      await within(controller.handleIncomingUpdate(buttonUpdate(n, 43, 43, data)), data)
+      assert.deepEqual(deps.answeredCallbacks.at(-1), { callbackQueryId: `cb-${n}`, text: stale, showAlert: true })
+      assert.match(deps.editedMessages.at(-1)!.text, /^#7 Task 7/) // the detail is refreshed
+    }
+    deps.taskShows.set(7, askedShow(7, 'e50', { status: 'in_progress' }))
+    await within(controller.handleIncomingUpdate(buttonUpdate(3, 43, 43, 't:y:7:needs_you:0:e50:0:0')), 'answered already')
+    deps.taskShows.set(7, askedShow(7))
+    await within(controller.handleIncomingUpdate(buttonUpdate(4, 43, 43, 't:y:7:needs_you:0:e50:0:5')), 'option gone')
+    await within(controller.handleIncomingUpdate(buttonUpdate(5, 43, 43, 't:y:7:needs_you:0:e50:3:0')), 'decision gone')
+    deps.taskShows.set(8, showOf(8, { botId: 'bot-OTHER', name: 'Other' }, { status: 'needs_you', question: askedShow(8).item.question }))
+    await within(controller.handleIncomingUpdate(buttonUpdate(6, 43, 43, 't:y:8:needs_you:0:e50:0:0')), 'other bot')
+    assert.equal(deps.editedMessages.at(-1)!.text, t('en').tasks.detail.gone)
+    await within(controller.handleIncomingUpdate(buttonUpdate(7, 43, 43, 't:y:404:needs_you:0:e50:0:0')), 'missing')
+    assert.equal(deps.sentToBots.length, 0)
+    assert.deepEqual([...new Set(manager.listAudit({}).entries.map((e) => `${e.action}:${e.result}`))], ['answer:refused'])
+    assert.equal(manager.listAudit({}).total, 7)
+  })
+})
+
+test('answering needs the tasks permission before anything runs; free-text questions get no buttons but a hint', async () => {
+  const noTasks: BridgeRole = { id: 'nt', name: 'NoTasks', permissions: ['chat'], prompt: '', runAutomationIds: null }
+  await withRoles(
+    { allowedUserIds: '42', roles: asJson([...defaultRoles(), noTasks]), roleAssignments: { '42': 'nt' } },
+    async (controller, deps, manager) => {
+      deps.taskShows.set(7, askedShow(7))
+      for (const [n, data] of [[1, 't:a:7:needs_you:0:e50:0:0'], [2, 't:y:7:needs_you:0:e50:0:0']] as const) {
+        await within(controller.handleIncomingUpdate(buttonUpdate(n, 42, 42, data)), data)
+        assert.equal(deps.answeredCallbacks.at(-1)?.text, t('en').notAllowedForRole)
+      }
+      assert.equal(deps.showCalls.length, 0)
+      assert.equal(deps.sentToBots.length, 0)
+      assert.deepEqual(manager.listAudit({}).entries.map((e) => e.action), ['refused', 'refused'])
+    }
+  )
+  await withRoles({ allowedUserIds: '43', roleAssignments: { '43': 'member' } }, async (controller, deps) => {
+    deps.taskShows.set(9, askedShow(9, 'e60', { question: { eventId: 'e60', text: 'Why?', gist: 'Why?', decisions: [] } }))
+    await within(controller.handleIncomingUpdate(buttonUpdate(1, 43, 43, 't:i:9:needs_you:0')), 'free text')
+    const v = deps.editedMessages.at(-1)!
+    assert.ok(v.text.includes(t('en').tasks.detail.freeTextHint))
+    assert.ok(v.replyMarkup!.inline_keyboard.flat().every((b) => !b.callback_data.startsWith('t:a:')))
+  })
+})
+
+test('answering: the relayed message carries no reply context, even when /tasks was sent as a reply', async () => {
+  await withRoles({ allowedUserIds: '43', roleAssignments: { '43': 'member' } }, async (controller, deps) => {
+    deps.taskShows.set(7, askedShow(7, 'e50', { question: { ...(askedShow(7).item.question as unknown as object), decisions: [{ question: 'M?', replies: [{ label: 'Yes,\n merge' }] }] } }))
+    const update = buttonUpdate(1, 43, 43, 't:y:7:needs_you:0:e50:0:0')
+    update.callback_query!.message!.reply_to_message = {
+      message_id: 5,
+      from: { id: 99, is_bot: false, first_name: 'Other' },
+      chat: { id: 43, type: 'private' },
+      date: 1000,
+      text: 'QUOTED REPLIED TEXT'
+    }
+    await within(controller.handleIncomingUpdate(update), 'confirm as a reply')
+    assert.equal(deps.sentToBots.length, 1)
+    assert.ok(!deps.sentToBots[0].body.includes('QUOTED REPLIED TEXT') && !deps.sentToBots[0].body.includes('[quote'), deps.sentToBots[0].body)
+    assert.ok(deps.sentToBots[0].body.endsWith('Task 7): Yes, merge. Please record it on the item.'))
+  })
+})

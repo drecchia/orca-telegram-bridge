@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-15
 **Status:** revision 2, implemented on branch feat/task-detail. Builds on SPEC-tasks.md (feat/tasks-command, e84caa0). Owner decisions of this round override revision 1 and SPEC-tasks.md where they differ (see "Owner decisions").
-**Answering the question from Telegram is NOT implemented**: the Orca CLI has no way to answer as the owner (verified, see "Answering"). It is an open question, not a workaround.
+**Answering the question from Telegram (revision 3):** the Orca CLI cannot answer as the owner (verified, see "Answering"), so the owner decided to **relay the answer to the Orca bot as a chat message**, through the bridge's normal path for a Telegram user's message. It is a *relayed* answer: the bot is asked to record it on the item; it is not the Orca UI's formal answer button.
 
 ## Owner decisions (this round)
 1. **One tier.** Member and Full access see the SAME information: everyone with the `tasks` permission. Groups behave like private chats. The only thing never shown is internal ids: `uid`, bot ids, chat ids, `madeBy`, event/dispatch refs, device ids. (This also replaces SPEC-tasks' "Full access also sees the question" rule: level 2 now shows the question snippet to everyone.)
@@ -76,18 +76,20 @@ Limits (Telegram: 4096 UTF-16 units; budget **3800**): summary fields clipped (d
 ## Errors
 Same as SPEC-tasks (warn log, `emitState`, plain line for roles without `errorDetails` and in groups, redacted detail for `errorDetails` in private chats, alert on a button tap; "message is not modified" = success). A missing task or another bot's task: the message becomes `That task is not available anymore.` with `‹ Back`.
 
-## Answering the question from Telegram (open question, not implemented)
-What I checked:
-- `orca bot item --help`: `add, set, comment, done, cancel, link, reassign, list, show`. `orca bot item comment --help`, `orca bot item set --help`: they are **bot** commands ("Only a bot writes items, from one of its own chats … your owner changes items in Orca"; "Your owner answers with a quick reply or in their own words, as a normal comment; it comes in your mail and moves the item to In progress"). `orca bot asks` is also bot-only ("a bot lists only its own asks").
-- Real data: an owner's answer is an event `commented` with `actor.kind:"owner"`, `data:{text:"<option label>", requestId, answers:"<eventId of the question>"}` followed by `status needs_you→in_progress, cause:"answer"` — written by the Orca UI, using a request id the CLI never exposes.
-- Probe: running `orca bot item add --title … --json` from this worker (not a bot chat) fails with `invalid_argument: Only a bot writes items, from one of its own chats. Run this from the bot's chat; your owner changes items in Orca.` No throwaway item could be created, and none exists. `set`/`comment` would write as the **bot**, with `actor.kind:"bot"`: not an answer, it would not carry `answers`, would not clear the question or move the status.
-- Conclusion: there is no clean CLI way to answer as the owner. A chat message to the bot ("my answer to #27: Yes") is possible through the bridge's existing dispatch, but it is a different thing: the bot reads it as chat, the item UI does not mark the question answered. Per the owner's rule that is not implemented as a workaround.
-- Revision 2 therefore shows the question and its options as **text only** (no answer buttons).
+## Answering the question from Telegram (relayed answer, revision 3)
+Why a relay: `orca bot item add|set|comment` are bot-only ("Only a bot writes items, from one of its own chats … your owner changes items in Orca"; `orca bot asks` likewise). An owner's answer in the Orca UI is a `commented` event by the owner with `answers:<question eventId>` and a `requestId` the CLI never exposes, followed by `status needs_you→in_progress, cause:"answer"` (verified on real items; the probe `orca bot item add` from a worker failed with `invalid_argument`, so no throwaway item exists). A bot comment would be written as the bot and would not answer the question. So the bridge says the answer to the bot, in chat, and the bot records it. **Consequence:** the item stays "Needs you" until the bot records it; the UI's formal answer is not produced. The bot may ask again or record it differently.
 
-Design ready if Orca adds an owner-side answer command (e.g. `orca bot item answer <n> --question <eventId> --option <label>`):
-- Under the detail, one button per option: `t:a:<number>:<decision>:<option>` (≤ 24 bytes); tap → confirmation `Answer '<option>'? [Confirm] [Cancel]` (`t:y:<n>:<d>:<o>:<questionEventId>` / Cancel = back to detail).
-- Staleness: the bridge re-reads the item, and refuses with a clear message unless `question.eventId` equals the id in the callback and the option still exists at that index.
-- Only roles with `tasks` (same as Members, owner's decision); audit action `task-answer` with number and option label (not the free text); after answering, edit the message to the refreshed detail.
+Buttons (level 3): for a question with `decisions[].replies[]`, one button per option under the detail (label = option label, clipped 40; with several decisions `<n>. <label>`; at most the 3 decisions × 8 options the summary shows). A question without decisions (free text) has no buttons; the detail adds a line "Reply to the bot in this chat to answer."
+
+Stateless callbacks (≤ 64 bytes, worst case 49): `t:a:<number>:<group>:<page>:<questionEventId>:<decision>:<option>` asks for confirmation; `t:y:` + the same fields confirms. Cancel is the existing `t:i:<number>:<group>:<page>` (the detail). The eventId is the question's `eventId` (`[A-Za-z0-9_-]{1,12}`); decision and option are 1–2 digit indexes into the lists the detail showed.
+
+Flow:
+1. `t:a`: permission `tasks` (every `t:` callback). Re-run `orca bot item show <n> --json` (no cache), run the **answer check** below, and on success edit the same message into `Answer '<option>' on #<n> <title>?` with `[Confirm] [Cancel]`. No side effect.
+2. `t:y`: re-run the show and the same answer check (never trusting the first one). On success: answer the tap with a short toast, edit the message to `📨 Sent your answer to the bot: '<option>'` (one button, back to the detail), then send the answer through `processAuthorizedMessage` with a synthetic message from the tapper (the same path as a typed Telegram message: sender label, role prompt, working line, reply forwarded to the chat, "Try again" on failure), text: `Answer to the question on item #<n> (<title>)[ — "<decision prompt>"]: <exact option label>. Please record it on the item.` (English, plain; title and prompt collapsed to one line, clipped; the bot answers in the chat's language). When the bot's turn ends the detail is refreshed (best effort).
+3. **Answer check** (both steps): the item exists and `owner.botId` is the bound bot; its `question` exists and its `eventId` equals the callback's; the status is `needs_you`; decision and option indexes exist. Otherwise: nothing is sent, the tap is answered with a clear alert ("This question changed or was already answered."), the detail is refreshed (gone/other bot: the "not available" view), and the refusal is audited.
+- Permission: any role with `tasks` may answer (owner decision, same as Full access); it does not need `chat`. Groups behave the same as private chats.
+- Audit: new action `answer` (panel label in 4 languages): `done` with target `#<n>` after the relay is started, `refused` with `#<n>` when the check fails. The option text is not logged or audited.
+- Not prevented: a second tap after the first sends again while the item is still "Needs you" (the bridge keeps no state); the first tap replaces the buttons with the "sent" notice to make that unlikely, and the bot can see both messages.
 
 ## Role permission
 No change: `tasks` covers all levels. README: Members and everyone with `tasks` see all task details, comments and questions; uncheck `/tasks` for roles/groups that must not.
@@ -114,10 +116,11 @@ No change: `tasks` covers all levels. README: Members and everyone with `tasks` 
 5. [x] Other bots' items and missing items give "not available".
 6. [x] Permission `tasks` on every callback; CLI errors as in SPEC-tasks.
 7. [x] i18n in 4 languages; READMEs; typecheck, doc-check and the full suite pass.
-8. [ ] Answer buttons: blocked by the CLI, open question.
+8. [x] Answer buttons with confirmation, relayed to the bot as a chat message; stale-question, wrong-bot and permission checks; audit.
 
 ## Open questions for the owner
-1. **Answering:** the CLI cannot answer as the owner. Options: (a) wait for an Orca command that answers an item's question; (b) send the answer to the bot as a chat message through the bridge (the bot would act on it, but the item stays "needs you" in the UI until the bot updates it); (c) leave it read-only. Which?
+1. A relayed answer leaves the item "Needs you" until the bot records it. Should the bridge also tell the bot to use a specific command, or is the plain request enough?
 2. `description` is shown (400 chars) because "everything else the CLI gives" is allowed; say if it should stay hidden.
-3. Events show the actor as "owner" for the owner's comments; there is no way to say "you". OK?
-4. Link `report` bodies and subjects stay hidden (long worker reports). OK, or show the one-line `subject`?
+3. Events show the actor as "owner" for the owner's comments; there is no way to say "you".
+4. Link `report` bodies and subjects stay hidden (long worker reports).
+5. Questions with several decisions get one button per option for each decision; each tap answers one decision. Is one message per decision fine?

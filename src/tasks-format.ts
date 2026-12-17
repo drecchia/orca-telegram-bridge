@@ -108,6 +108,8 @@ export type TasksCallback =
   // Level 3. `anchor` = the newest event to show (null = the latest window).
   | { kind: 'detail'; number: number; group: TaskGroup; page: number; anchor: string | null }
   | { kind: 'noop' }
+  // Answer a question's option: 'ask' shows the confirmation, 'confirm' sends it.
+  | { kind: 'answer'; step: 'ask' | 'confirm'; number: number; group: TaskGroup; page: number; eventId: string; decision: number; option: number }
 
 export const tasksOverviewData = 't:l'
 export const tasksNoopData = 't:n'
@@ -115,12 +117,26 @@ export const tasksGroupData = (group: TaskGroup, page: number) => `t:s:${group}:
 export const tasksDetailData = (number: number, group: TaskGroup, page: number, anchor: string | null) =>
   anchor ? `t:e:${number}:${group}:${page}:${anchor}` : `t:i:${number}:${group}:${page}`
 
+export const tasksAnswerData = (
+  step: 'ask' | 'confirm',
+  number: number,
+  group: TaskGroup,
+  page: number,
+  eventId: string,
+  decision: number,
+  option: number
+) => `t:${step === 'ask' ? 'a' : 'y'}:${number}:${group}:${page}:${eventId}:${decision}:${option}`
+
 /** Null when the data is not a /tasks button, or malformed (an unknown group is not guessed). */
 export function parseTasksCallback(data: string): TasksCallback | null {
   if (data === tasksOverviewData) return { kind: 'overview' }
   if (data === tasksNoopData) return { kind: 'noop' }
   const m = /^t:s:([a-z_]+):(\d{1,4})$/.exec(data)
   if (m && (TASK_GROUPS as readonly string[]).includes(m[1])) return { kind: 'group', group: m[1] as TaskGroup, page: Number(m[2]) }
+  const a = /^t:([ay]):(\d{1,9}):([a-z_]+):(\d{1,4}):([A-Za-z0-9_-]{1,12}):(\d{1,2}):(\d{1,2})$/.exec(data)
+  if (a && (TASK_GROUPS as readonly string[]).includes(a[3])) {
+    return { kind: 'answer', step: a[1] === 'a' ? 'ask' : 'confirm', number: Number(a[2]), group: a[3] as TaskGroup, page: Number(a[4]), eventId: a[5], decision: Number(a[6]), option: Number(a[7]) }
+  }
   const d = /^t:([ie]):(\d{1,9}):([a-z_]+):(\d{1,4})(?::([A-Za-z0-9_-]{1,12}))?$/.exec(data)
   if (!d || !(TASK_GROUPS as readonly string[]).includes(d[3]) || (d[1] === 'e') !== (d[5] !== undefined)) return null
   return { kind: 'detail', number: Number(d[2]), group: d[3] as TaskGroup, page: Number(d[4]), anchor: d[5] ?? null }
@@ -152,6 +168,14 @@ export type DetailLabels = {
   actorOwner: string
   actorOther: string
   answered: string
+  // Answering a question: the buttons' confirmation, notices and refusals.
+  confirmAnswer: (option: string, number: number, title: string) => string
+  confirm: string
+  cancel: string
+  sentAnswer: (option: string) => string
+  sentToast: string
+  staleQuestion: string
+  freeTextHint: string
   fields: Record<'title' | 'doneMeans' | 'description', string>
 }
 
@@ -251,7 +275,7 @@ export type TaskDetail = {
   doneMeans?: string
   wait?: string
   closeNote?: string
-  question?: { text: string; decisions: TaskDecision[] }
+  question?: { eventId: string; text: string; decisions: TaskDecision[] }
   links: { title: string; state: string; agent: string }[]
   events: TaskEvent[]
 }
@@ -325,7 +349,7 @@ export function parseTaskDetail(result: unknown): { detail: TaskDetail; ownerBot
     ...(textOf(item.doneMeans) ? { doneMeans: textOf(item.doneMeans) } : {}),
     ...(textOf(item.wait) ? { wait: textOf(item.wait) } : {}),
     ...(textOf(item.closeNote) ? { closeNote: textOf(item.closeNote) } : {}),
-    ...(qText || decisions.length ? { question: { text: qText, decisions } } : {}),
+    ...(qText || decisions.length ? { question: { eventId: /^[A-Za-z0-9_-]{1,12}$/.test(str(q.eventId)) ? str(q.eventId) : '', text: qText, decisions } } : {}),
     links: (Array.isArray(item.links) ? item.links : [])
       .map((l) => ({ title: str(obj(l).title), state: str(obj(l).state), agent: str(obj(l).agent) }))
       .filter((l) => l.title),
@@ -334,6 +358,8 @@ export function parseTaskDetail(result: unknown): { detail: TaskDetail; ownerBot
   return { detail, ownerBotId: str(obj(item.owner).botId), ownerBotName: str(obj(item.owner).name) }
 }
 
+const MAX_DECISIONS = 3
+const MAX_OPTIONS = 8
 export const DETAIL_WINDOW = 10
 export const DETAIL_BUDGET = 3800
 const DETAIL_HARD_LIMIT = 4000
@@ -387,9 +413,10 @@ function summaryText(d: TaskDetail, safe: (text: string, max: number) => string,
   }
   if (d.question) {
     if (d.question.text) out.push(`❓ ${safe(d.question.text, compact ? 200 : 500)}`)
-    for (const dec of d.question.decisions.slice(0, 3)) {
+    if (d.question.decisions.length === 0 && normalizeStatus(d.status) === 'needs_you') out.push(`   ${l.freeTextHint}`)
+    for (const dec of d.question.decisions.slice(0, MAX_DECISIONS)) {
       if (dec.question) out.push(`   ${safe(dec.question, 140)}`)
-      for (const r of dec.replies.slice(0, 8)) out.push(`   • ${safe(r.label, 60)}${r.recommended ? ' ⭐' : ''}`)
+      for (const r of dec.replies.slice(0, MAX_OPTIONS)) out.push(`   • ${safe(r.label, 60)}${r.recommended ? ' ⭐' : ''}`)
     }
   }
   return out.join('\n')
@@ -445,6 +472,17 @@ export function detailView(
     }
     if (nav.length) rows.push(nav)
   }
+  const answerRows: Keyboard['inline_keyboard'] = []
+  const q = d.question
+  if (q && q.eventId && normalizeStatus(d.status) === 'needs_you') {
+    q.decisions.slice(0, MAX_DECISIONS).forEach((dec, di) =>
+      dec.replies.slice(0, MAX_OPTIONS).forEach((r, oi) => {
+        const label = `${q.decisions.length > 1 ? `${di + 1}. ` : ''}${clip(opts.redact(r.label), 40)}`
+        answerRows.push([{ text: label, callback_data: tasksAnswerData('ask', d.number, where.group, where.page, q.eventId, di, oi) }])
+      })
+    )
+  }
+  rows.unshift(...answerRows)
   const refreshAnchor = n > 0 && a < n - 1 ? d.events[a].id : null
   rows.push([{ text: l.refresh, callback_data: tasksDetailData(d.number, where.group, where.page, refreshAnchor) }, back])
   let text = opts.redact(body.join('\n'))
@@ -457,5 +495,65 @@ export function goneView(where: { group: TaskGroup; page: number }, labels: Task
   return {
     text: labels.detail.gone,
     keyboard: { inline_keyboard: [[{ text: labels.back, callback_data: tasksGroupData(where.group, where.page) }]] }
+  }
+}
+
+// ---- Answering a question (relayed to the Orca bot as a chat message) ----
+
+export type AnswerTarget = Extract<TasksCallback, { kind: 'answer' }>
+
+/**
+ * The answer check, run on both the confirmation and the confirm tap: the question must still be
+ * the one the button was made for, still waiting, and the option must still exist.
+ * `ownerOk` is the caller's owner-bot comparison.
+ */
+export function checkAnswer(
+  detail: TaskDetail,
+  ownerOk: boolean,
+  target: AnswerTarget
+): { ok: true; option: string; prompt: string; decisions: number } | { ok: false; why: 'gone' | 'stale' } {
+  if (!ownerOk || detail.number !== target.number) return { ok: false, why: 'gone' }
+  const q = detail.question
+  if (!q || !q.eventId || q.eventId !== target.eventId || normalizeStatus(detail.status) !== 'needs_you') return { ok: false, why: 'stale' }
+  const dec = q.decisions.slice(0, MAX_DECISIONS)[target.decision]
+  const reply = dec?.replies.slice(0, MAX_OPTIONS)[target.option]
+  if (!dec || !reply) return { ok: false, why: 'stale' }
+  return { ok: true, option: reply.label, prompt: dec.question, decisions: q.decisions.length }
+}
+
+/** The message the Orca bot receives: plain, with the item number and the exact option label. */
+export function answerMessage(detail: TaskDetail, option: string, prompt: string, decisions: number): string {
+  const one = (t: string, max: number) => clip(t, max)
+  const about = decisions > 1 && prompt ? ` — "${one(prompt, 140)}"` : ''
+  return `Answer to the question on item #${detail.number} (${one(detail.title, 100)})${about}: ${option.replace(/\s+/g, ' ').trim()}. Please record it on the item.`
+}
+
+export function confirmView(
+  detail: TaskDetail,
+  option: string,
+  target: AnswerTarget,
+  opts: { redact: (text: string) => string },
+  labels: TasksLabels
+): { text: string; keyboard: Keyboard } {
+  const l = labels.detail
+  const text = opts.redact(l.confirmAnswer(clip(option, 100), detail.number, clip(opts.redact(detail.title), 120)))
+  return {
+    text,
+    keyboard: {
+      inline_keyboard: [
+        [
+          { text: l.confirm, callback_data: tasksAnswerData('confirm', target.number, target.group, target.page, target.eventId, target.decision, target.option) },
+          { text: l.cancel, callback_data: tasksDetailData(target.number, target.group, target.page, null) }
+        ]
+      ]
+    }
+  }
+}
+
+/** Shown right after the answer was handed to the bot; one button back to the detail. */
+export function sentView(option: string, target: AnswerTarget, opts: { redact: (text: string) => string }, labels: TasksLabels): { text: string; keyboard: Keyboard } {
+  return {
+    text: opts.redact(labels.detail.sentAnswer(clip(option, 100))),
+    keyboard: { inline_keyboard: [[{ text: labels.detail.refresh, callback_data: tasksDetailData(target.number, target.group, target.page, null) }]] }
   }
 }

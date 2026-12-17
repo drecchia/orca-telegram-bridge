@@ -12,6 +12,11 @@ import {
   parseBotItemPage,
   parseTasksCallback,
   tasksDetailData,
+  tasksAnswerData,
+  checkAnswer,
+  answerMessage,
+  confirmView,
+  sentView,
   tasksGroupData,
   type BotItem,
   type TasksLabels
@@ -40,6 +45,13 @@ const labels: TasksLabels = {
     actorOwner: 'owner',
     actorOther: 'someone',
     answered: 'answer',
+    confirmAnswer: (o, n, t) => `Answer '${o}' on #${n} ${t}?`,
+    confirm: 'Confirm',
+    cancel: 'Cancel',
+    sentAnswer: (o) => `Sent: ${o}`,
+    sentToast: 'Sent',
+    staleQuestion: 'Changed',
+    freeTextHint: 'Reply in chat.',
     fields: { title: 'title', doneMeans: 'done means', description: 'description' }
   }
 }
@@ -240,6 +252,7 @@ test('the detail parser builds only whitelisted fields: no ids, no report bodies
   assert.deepEqual(parsed.detail.events[1].what, { kind: 'linked', linkKinds: ['dispatch'] })
   assert.deepEqual(parsed.detail.events[4], { id: 'e5', at: at(5), actor: 'owner', what: { kind: 'commented', text: 'Yes, merge', answered: true } })
   assert.deepEqual(parsed.detail.question, {
+    eventId: 'e311',
     text: 'Review done.',
     decisions: [{ question: 'Merge it?', replies: [{ label: 'Yes, merge', recommended: true }, { label: 'Not yet', recommended: false }] }]
   })
@@ -279,13 +292,15 @@ test('detail view: summary, options, events chat-style with no ids; same text fo
   ])
   for (const secret of ['SECRET', 'FULLTEXT', 'REPORT', 'ctx_', BOT, 'uid-secret', 'chat-secret']) assert.ok(!view.text.includes(secret), secret)
   assert.deepEqual(view.keyboard.inline_keyboard.map((r) => r.map((b) => [b.text, b.callback_data])), [
+    [['Yes, merge', 't:a:27:needs_you:2:e311:0:0']],
+    [['Not yet', 't:a:27:needs_you:2:e311:0:1']],
     [['🔄 Refresh', 't:i:27:needs_you:2'], ['Back', 't:s:needs_you:2']]
   ])
 })
 
 test('detail windows: 10 latest events, older/newer by event id, no gaps, refresh keeps the window', () => {
   const events = Array.from({ length: 36 }, (_, i) => ev(i + 1, 'commented', { text: `Comment ${i + 1}` }))
-  const { detail } = detailOf(events)
+  const { detail } = detailOf(events, { status: 'in_progress' })
   const where = { group: 'closed' as const, page: 1 }
   const view = (anchor: string | null) => detailView(detail, anchor, where, { redact }, labels)
   const data = (v: ReturnType<typeof view>) => v.keyboard.inline_keyboard.map((r) => r.map((b) => b.callback_data))
@@ -323,6 +338,7 @@ test('detail text stays under the Telegram limit with huge comments and a huge s
   const big = 'x'.repeat(5000)
   const events = Array.from({ length: 30 }, (_, i) => ev(i + 1, 'commented', { text: `${i + 1} ${big}` }))
   const { detail } = detailOf(events, {
+    status: 'in_progress',
     doneMeans: big,
     description: big,
     wait: big,
@@ -351,7 +367,7 @@ test('a secret that a clip would cut in two is still masked; no events and the g
   const { detail } = detailOf([ev(1, 'commented', { text: `${'a'.repeat(390)} TOKENABCDEFGH tail` })])
   const v = detailView(detail, null, { group: 'planned', page: 0 }, { redact: cutRedact }, labels)
   assert.ok(!v.text.includes('TOKEN'))
-  const none = detailView(detailOf([]).detail, null, { group: 'planned', page: 0 }, { redact }, labels)
+  const none = detailView(detailOf([], { status: 'planned' }).detail, null, { group: 'planned', page: 0 }, { redact }, labels)
   assert.ok(none.text.includes('No activity'))
   assert.deepEqual(none.keyboard.inline_keyboard, [[{ text: '🔄 Refresh', callback_data: 't:i:27:planned:0' }, { text: 'Back', callback_data: 't:s:planned:0' }]])
   assert.deepEqual(goneView({ group: 'closed', page: 3 }, labels), { text: 'Gone', keyboard: { inline_keyboard: [[{ text: 'Back', callback_data: 't:s:closed:3' }]] } })
@@ -386,10 +402,66 @@ test('a secret longer than the clip is masked whole, not left as a prefix (redac
 
 test('a string question is accepted; a linked event without links is dropped (no trailing space)', () => {
   const { detail } = detailOf([ev(1, 'linked', { links: [] }), ev(2, 'linked', { links: ['url:https://x'] })], { question: 'Plain string question?' })
-  assert.deepEqual(detail.question, { text: 'Plain string question?', decisions: [] })
+  assert.deepEqual(detail.question, { eventId: '', text: 'Plain string question?', decisions: [] })
   assert.deepEqual(detail.events.map((e) => e.id), ['e2'])
   const v = detailView(detail, null, { group: 'planned', page: 0 }, { redact }, labels)
   assert.ok(v.text.includes('❓ Plain string question?'))
   assert.ok(v.text.split('\n').every((l) => l === l.trimEnd()), 'no trailing spaces')
   assert.ok(v.text.endsWith('🔗 linked url'))
+})
+
+test('answer callbacks are tiny and strictly parsed', () => {
+  assert.deepEqual(parseTasksCallback('t:a:27:needs_you:2:e311:0:1'), { kind: 'answer', step: 'ask', number: 27, group: 'needs_you', page: 2, eventId: 'e311', decision: 0, option: 1 })
+  assert.deepEqual(parseTasksCallback('t:y:27:needs_you:2:e311:1:0'), { kind: 'answer', step: 'confirm', number: 27, group: 'needs_you', page: 2, eventId: 'e311', decision: 1, option: 0 })
+  for (const bad of ['t:a:27:needs_you:2:e311:0', 't:a:27:bogus:2:e311:0:0', 't:a:27:needs_you:2:e 1:0:0', 't:z:27:needs_you:2:e311:0:0', 't:a:27:needs_you:2:e311:100:0', 't:a:x:needs_you:2:e311:0:0']) {
+    assert.equal(parseTasksCallback(bad), null, bad)
+  }
+  assert.ok(tasksAnswerData('confirm', 999999999, 'in_progress', 9999, 'e'.repeat(12), 99, 99).length <= 64)
+})
+
+test('answer buttons only for a waiting question with options and an event id; free text gets a hint; several decisions are numbered', () => {
+  const where = { group: 'needs_you' as const, page: 0 }
+  const render = (d: ReturnType<typeof detailOf>['detail']) => detailView(d, null, where, { redact }, labels)
+  const buttons = (v: ReturnType<typeof render>) => v.keyboard.inline_keyboard.flat().filter((b) => b.callback_data.startsWith('t:a:')).map((b) => [b.text, b.callback_data])
+  // Not waiting on the owner any more: no buttons.
+  assert.deepEqual(buttons(render(detailOf([], { status: 'in_progress' }).detail)), [])
+  // Free text: no buttons, a hint.
+  const free = render(detailOf([], { question: { eventId: 'e1', text: 'Why?', gist: 'Why?', decisions: [] } }).detail)
+  assert.deepEqual(buttons(free), [])
+  assert.ok(free.text.includes('Reply in chat.'))
+  // No event id: no buttons (a stale check would be impossible).
+  assert.deepEqual(buttons(render(detailOf([], { question: { text: 'Q', decisions: [{ question: 'A?', replies: [{ label: 'Yes' }] }] } }).detail)), [])
+  // Two decisions: numbered labels, indexes per decision; long labels are clipped.
+  const two = render(detailOf([], { question: { eventId: 'e2', text: 'Q', decisions: [{ question: 'A?', replies: [{ label: 'Yes' }, { label: 'No' }] }, { question: 'B?', replies: [{ label: 'L'.repeat(80) }] }] } }).detail)
+  assert.deepEqual(buttons(two).map((b) => b[1]), ['t:a:27:needs_you:0:e2:0:0', 't:a:27:needs_you:0:e2:0:1', 't:a:27:needs_you:0:e2:1:0'])
+  assert.deepEqual(buttons(two).slice(0, 2).map((b) => b[0]), ['1. Yes', '1. No'])
+  assert.ok(String(buttons(two)[2][0]).length <= 43)
+})
+
+test('checkAnswer: stale question, changed status, missing option and wrong bot are refused; the message names the item and option', () => {
+  const base = detailOf([], { status: 'needs_you', question: { eventId: 'e5', text: 'Q', decisions: [{ question: 'Merge?', replies: [{ label: 'Yes, merge' }, { label: 'Not yet' }] }] } }).detail
+  const t = { kind: 'answer' as const, step: 'confirm' as const, number: 27, group: 'needs_you' as const, page: 0, eventId: 'e5', decision: 0, option: 1 }
+  const ok = checkAnswer(base, true, t)
+  assert.deepEqual(ok, { ok: true, option: 'Not yet', prompt: 'Merge?', decisions: 1 })
+  assert.equal(answerMessage(base, 'Not yet', 'Merge?', 1), 'Answer to the question on item #27 (Build /tasks): Not yet. Please record it on the item.')
+  assert.equal(answerMessage(base, 'Yes', 'Merge?', 2), 'Answer to the question on item #27 (Build /tasks) — "Merge?": Yes. Please record it on the item.')
+  assert.equal(answerMessage(base, '  Yes,\n  merge\t now ', '', 1), 'Answer to the question on item #27 (Build /tasks): Yes, merge now. Please record it on the item.')
+  assert.deepEqual(checkAnswer(base, true, { ...t, eventId: 'e6' }), { ok: false, why: 'stale' })
+  assert.deepEqual(checkAnswer(base, true, { ...t, option: 2 }), { ok: false, why: 'stale' })
+  assert.deepEqual(checkAnswer(base, true, { ...t, decision: 1 }), { ok: false, why: 'stale' })
+  assert.deepEqual(checkAnswer(base, false, t), { ok: false, why: 'gone' })
+  assert.deepEqual(checkAnswer(base, true, { ...t, number: 28 }), { ok: false, why: 'gone' })
+  assert.deepEqual(checkAnswer({ ...base, status: 'in_progress' }, true, t), { ok: false, why: 'stale' })
+  assert.deepEqual(checkAnswer({ ...base, question: undefined }, true, t), { ok: false, why: 'stale' })
+})
+
+test('confirmation view names the option, item and title and has Confirm and Cancel; the sent view goes back to the detail', () => {
+  const base = detailOf([], { question: { eventId: 'e5', text: 'Q', decisions: [{ question: 'M?', replies: [{ label: 'Yes SECRET' }] }] } }).detail
+  const t = { kind: 'answer' as const, step: 'ask' as const, number: 27, group: 'closed' as const, page: 1, eventId: 'e5', decision: 0, option: 0 }
+  const v = confirmView(base, 'Yes SECRET', t, { redact }, labels)
+  assert.equal(v.text, "Answer 'Yes ***' on #27 Build /tasks?")
+  assert.deepEqual(v.keyboard.inline_keyboard, [[{ text: 'Confirm', callback_data: 't:y:27:closed:1:e5:0:0' }, { text: 'Cancel', callback_data: 't:i:27:closed:1' }]])
+  const sent = sentView('Yes', t, { redact }, labels)
+  assert.equal(sent.text, 'Sent: Yes')
+  assert.deepEqual(sent.keyboard.inline_keyboard[0][0].callback_data, 't:i:27:closed:1')
 })

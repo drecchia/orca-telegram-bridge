@@ -324,6 +324,13 @@ const en: Messages = {
       actorOwner: 'owner',
       actorOther: 'someone',
       answered: 'answer',
+      confirmAnswer: (option, n, title) => `Answer '${option}' on #${n} ${title}?`,
+      confirm: '✅ Confirm',
+      cancel: '✖ Cancel',
+      sentAnswer: (option) => `📨 Sent your answer to the bot: '${option}'`,
+      sentToast: 'Sent your answer to the bot',
+      staleQuestion: 'This question changed or was already answered.',
+      freeTextHint: 'Reply to the bot in this chat to answer.',
       fields: { title: 'title', doneMeans: 'done means', description: 'description' }
     }
   },
@@ -484,6 +491,13 @@ const ptBR: Messages = {
       actorOwner: 'dono',
       actorOther: 'alguém',
       answered: 'resposta',
+      confirmAnswer: (option, n, title) => `Responder '${option}' em #${n} ${title}?`,
+      confirm: '✅ Confirmar',
+      cancel: '✖ Cancelar',
+      sentAnswer: (option) => `📨 Resposta enviada ao bot: '${option}'`,
+      sentToast: 'Resposta enviada ao bot',
+      staleQuestion: 'Esta pergunta mudou ou já foi respondida.',
+      freeTextHint: 'Responda ao bot neste chat para responder.',
       fields: { title: 'título', doneMeans: 'critério de conclusão', description: 'descrição' }
     }
   },
@@ -643,6 +657,13 @@ const es: Messages = {
       actorOwner: 'dueño',
       actorOther: 'alguien',
       answered: 'respuesta',
+      confirmAnswer: (option, n, title) => `¿Responder '${option}' en #${n} ${title}?`,
+      confirm: '✅ Confirmar',
+      cancel: '✖ Cancelar',
+      sentAnswer: (option) => `📨 Respuesta enviada al bot: '${option}'`,
+      sentToast: 'Respuesta enviada al bot',
+      staleQuestion: 'Esta pregunta cambió o ya fue respondida.',
+      freeTextHint: 'Responde al bot en este chat para contestar.',
       fields: { title: 'título', doneMeans: 'criterio de cierre', description: 'descripción' }
     }
   },
@@ -801,6 +822,13 @@ const zhCN: Messages = {
       actorOwner: '所有者',
       actorOther: '其他人',
       answered: '回答',
+      confirmAnswer: (option, n, title) => `在 #${n} ${title} 上回答“${option}”？`,
+      confirm: '✅ 确认',
+      cancel: '✖ 取消',
+      sentAnswer: (option) => `📨 已把你的回答发给机器人：“${option}”`,
+      sentToast: '已把你的回答发给机器人',
+      staleQuestion: '这个问题已变化或已被回答。',
+      freeTextHint: '在此聊天中回复机器人即可回答。',
       fields: { title: '标题', doneMeans: '完成标准', description: '描述' }
     }
   },

@@ -32,13 +32,18 @@ import {
 import { clipQuoted, telegramMessageContext } from './telegram-context'
 import {
   GROUP_CLI_STATUS,
+  answerMessage,
+  checkAnswer,
+  confirmView,
   detailView,
   goneView,
   groupView,
   itemsOfGroup,
+  sentView,
   overviewView,
   parseTasksCallback,
   type BotItem,
+  type AnswerTarget,
   type TaskGroup,
   type TasksCallback,
   type TasksLabels
@@ -459,6 +464,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 type ErrorContext = Record<string, string | number | boolean | null | undefined>
+type TaskShown = NonNullable<Awaited<ReturnType<OrcaCliRunner['showBotItem']>>>
 type DispatchParams = Parameters<typeof dispatchToOrcaBotAndWait>[1]
 type DispatchResult = Awaited<ReturnType<typeof dispatchToOrcaBotAndWait>>
 // `sent` turns true once sendToBot resolved: from then on the Orca bot has the message.
@@ -3701,22 +3707,99 @@ export class BridgeRuntime {
       : this.i18n.tasks.failed
   }
 
-  // Level 3: one task, read again on every tap. A task that is gone, or that another bot owns
-  // (`orca bot item show` is per computer, not per bot), is "not available"; its owner id is not shown.
+  // One task, read again on every tap. A task that is gone, or that another bot owns
+  // (`orca bot item show` is per computer, not per bot), is null; its owner id is never shown.
+  private async fetchTask(bot: { id: string | undefined; name: string }, number: number): Promise<TaskShown | null> {
+    let shown: Awaited<ReturnType<OrcaCliRunner['showBotItem']>>
+    try {
+      shown = await this.deps.orcaCli.showBotItem(number)
+    } catch (err) {
+      if (err instanceof Error && /No item \d+|not.?found/i.test(err.message)) return null
+      throw err
+    }
+    if (!shown || shown.detail.number !== number || (bot.id ? shown.ownerBotId !== bot.id : shown.ownerBotName !== bot.name)) return null
+    return shown
+  }
+
+  // Level 3.
   private async tasksDetail(
     bot: { id: string | undefined; name: string },
     target: Extract<TasksCallback, { kind: 'detail' }>
   ): Promise<{ text: string; keyboard?: TelegramInlineKeyboardMarkup }> {
     const where = { group: target.group, page: target.page }
-    let shown: Awaited<ReturnType<OrcaCliRunner['showBotItem']>>
-    try {
-      shown = await this.deps.orcaCli.showBotItem(target.number)
-    } catch (err) {
-      if (err instanceof Error && /No item \d+|not.?found/i.test(err.message)) return goneView(where, this.tasksLabels())
-      throw err
-    }
-    if (!shown || shown.detail.number !== target.number || (bot.id ? shown.ownerBotId !== bot.id : shown.ownerBotName !== bot.name)) return goneView(where, this.tasksLabels())
+    const shown = await this.fetchTask(bot, target.number)
+    if (!shown) return goneView(where, this.tasksLabels())
     return detailView(shown.detail, target.anchor, where, { redact: (text) => this.redact(text) }, this.tasksLabels())
+  }
+
+  private async editTasksMessage(
+    token: string,
+    msg: TelegramMessage,
+    view: { text: string; keyboard?: TelegramInlineKeyboardMarkup }
+  ): Promise<void> {
+    try {
+      await this.deps.telegram.editMessageText(
+        token,
+        { chatId: msg.chat.id, messageId: msg.message_id, text: view.text, replyMarkup: view.keyboard },
+        { proxyUrl: this.config.proxyUrl, timeoutMs: 15_000 }
+      )
+    } catch (err) {
+      // Tapping what is already shown changes nothing; Telegram calls that an error.
+      if (!(err instanceof Error && /not modified/i.test(err.message))) throw err
+    }
+  }
+
+  // Answering a question: the bot is asked, in chat, to record the option on the item (the Orca CLI
+  // cannot answer as the owner). Both taps re-read the task and check the question is still the
+  // one the button was made for; the first only asks for confirmation, the second sends.
+  private async handleTaskAnswer(
+    token: string,
+    cq: TelegramCallbackQuery,
+    msg: TelegramMessage,
+    bot: { id: string | undefined; name: string },
+    target: AnswerTarget
+  ): Promise<void> {
+    const labels = this.tasksLabels()
+    const where = { group: target.group, page: target.page }
+    const redact = { redact: (text: string) => this.redact(text) }
+    const shown = await this.fetchTask(bot, target.number)
+    const check = shown ? checkAnswer(shown.detail, true, target) : ({ ok: false, why: 'gone' } as const)
+    if (!shown || !check.ok) {
+      await this.appendLog('info', 'bridge', `Refused task answer #${target.number} in chat ${msg.chat.id}: ${check.ok ? 'gone' : check.why}.`)
+      await this.auditTelegram(cq.from, msg.chat, 'answer', 'refused', `#${target.number}`)
+      await this.safeAnswerCallbackQuery(token, cq.id, labels.detail.staleQuestion, true)
+      await this.editTasksMessage(
+        token,
+        msg,
+        shown ? detailView(shown.detail, null, where, redact, labels) : goneView(where, labels)
+      )
+      return
+    }
+    if (target.step === 'ask') {
+      await this.editTasksMessage(token, msg, confirmView(shown.detail, check.option, target, redact, labels))
+      await this.safeAnswerCallbackQuery(token, cq.id)
+      return
+    }
+    await this.safeAnswerCallbackQuery(token, cq.id, labels.detail.sentToast)
+    await this.auditTelegram(cq.from, msg.chat, 'answer', 'done', `#${target.number}`)
+    await this.appendLog('info', 'bridge', `Relaying a task answer for #${target.number} from ${cq.from.id} in chat ${msg.chat.id} to the Orca bot.`)
+    await this.editTasksMessage(token, msg, sentView(check.option, target, redact, labels))
+    // Said to the bot like any message of this person: same path, sender label, role prompt and reply.
+    // No reply context: /tasks may have been sent as a reply, and that is not part of this answer.
+    const said: TelegramMessage = { ...msg, reply_to_message: undefined, from: cq.from, text: answerMessage(shown.detail, check.option, check.prompt, check.decisions) }
+    const rerun = (signal: AbortSignal | undefined) => this.processAuthorizedMessage(said, said.text ?? '', null, null, signal, 0)
+    try {
+      await rerun(this.pollAbort?.signal)
+    } catch (err) {
+      await this.messageFailed(err, said, 0, false, rerun)
+    }
+    // The bot's turn is over: show where the task stands now (best effort).
+    try {
+      const fresh = await this.fetchTask(bot, target.number)
+      await this.editTasksMessage(token, msg, fresh ? detailView(fresh.detail, null, where, redact, labels) : goneView(where, labels))
+    } catch {
+      // The notice stays; the Refresh button is under it.
+    }
   }
 
   private async handleTasksButton(
@@ -3745,22 +3828,16 @@ export class BridgeRuntime {
         )
       } else if (target?.kind === 'detail') {
         view = await this.tasksDetail({ id: botId, name: botName }, target)
+      } else if (target?.kind === 'answer') {
+        await this.handleTaskAnswer(token, cq, msg, { id: botId, name: botName }, target)
+        return
       } else if (target?.kind === 'noop') {
         await this.safeAnswerCallbackQuery(token, cq.id)
         return
       } else {
         view = await this.tasksOverview(botName)
       }
-      try {
-        await this.deps.telegram.editMessageText(
-          token,
-          { chatId: msg.chat.id, messageId: msg.message_id, text: view.text, replyMarkup: view.keyboard },
-          { proxyUrl: this.config.proxyUrl, timeoutMs: 15_000 }
-        )
-      } catch (err) {
-        // Tapping what is already shown changes nothing; Telegram calls that an error.
-        if (!(err instanceof Error && /not modified/i.test(err.message))) throw err
-      }
+      await this.editTasksMessage(token, msg, view)
       await this.safeAnswerCallbackQuery(token, cq.id)
     } catch (err) {
       const text = await this.tasksFailure(err, role, msg.chat)
