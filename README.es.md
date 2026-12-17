@@ -196,7 +196,7 @@ Eliminar un ID hace que el bot deje de responder a esa persona o grupo y detiene
 
 Cada puente tiene sus propios roles (pestaña Configuración → **Editar** del puente → **Roles**). Un rol tiene:
 
-- **Lo que puede hacer**, una casilla por cada cosa: **Hablar con el bot (Chat with the bot)**, `/status`, `/bots`, **/new en privado** y **/new en grupos**, **/home en privado** y **/home en grupos**, **/chats y /bind en privado** y **/chats y /bind en grupos** (para que un compañero pueda iniciar un chat privado nuevo sin reiniciar el chat compartido del grupo), `/rename`, `/sync`, `/automations`, `/tasks`, `/run` y **Ver detalles de errores (chats privados) / See error details (private chats)** (el botón [Details] bajo una respuesta fallida). Con `/run`, elige **Todas (All)** u **Solo estas (Only these)** (automatizaciones). `/help` y `/status` siempre funcionan, listan solo lo que el rol puede hacer y muestran el chat vinculado y el estado de la sincronización solo a los roles que pueden cambiarlos; el menú `/` que ve cada persona también sigue su rol.
+- **Lo que puede hacer**, una casilla por cada cosa: **Hablar con el bot (Chat with the bot)**, `/status`, `/bots`, **/new en privado** y **/new en grupos**, **/home en privado** y **/home en grupos**, **/chats y /bind en privado** y **/chats y /bind en grupos** (para que un compañero pueda iniciar un chat privado nuevo sin reiniciar el chat compartido del grupo), `/rename`, `/sync`, `/automations`, `/tasks`, **/tasks: cerrar tareas (Done, Cancel)**, `/run` y **Ver detalles de errores (chats privados) / See error details (private chats)** (el botón [Details] bajo una respuesta fallida). Con `/run`, elige **Todas (All)** u **Solo estas (Only these)** (automatizaciones). `/help` y `/status` siempre funcionan, listan solo lo que el rol puede hacer y muestran el chat vinculado y el estado de la sincronización solo a los roles que pueden cambiarlos; el menú `/` que ve cada persona también sigue su rol.
 - **Prompt adicional para el bot de Orca (Extra prompt for the Orca bot)**, añadido a cada mensaje de las personas con ese rol, por ejemplo "Finance user: read-only, answer in plain Spanish". Es una pista para el bot, no un candado: el puente solo hace cumplir las casillas. Las personas nunca lo ven.
 
 Vienen tres roles incluidos (los nombres de los roles incluidos son datos almacenados y el panel siempre los muestra en inglés): **Full access** (todo), **Member** (chatear, `/status`, `/new` en su propio chat privado) y **Stranger** (para **Cualquiera en Telegram**; nunca puede obtener los comandos de riesgo). Añade los tuyos con **Añadir rol (Add role)**, o usa **Copiar roles de (Copy roles from)** para copiarlos de otro puente.
@@ -293,6 +293,30 @@ El plugin informa de esto al bot de Orca en cada mensaje, quita esas líneas de 
 **Los archivos de tu ordenador solo se envían cuando el puente está restringido** a [Solo estas personas y grupos (Only these people and groups)](#quién-puede-hablar-con-el-bot). Mientras el bot está abierto a todos, una referencia a un archivo recibe una línea breve de "only when restricted", para que un desconocido no pueda pedirle tus archivos al bot; los enlaces https siguen funcionando. La misma regla ya se aplica a la sincronización Orca → Telegram y a las opciones de grupo **Sigue la conversación (Follows the conversation)**.
 
 Incluso restringido, el bot de Orca lee los archivos con tus derechos, y una persona permitida puede pedirle uno. El plugin siempre rechaza los archivos en carpetas de credenciales (`.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`, `.config/gcloud`) y los archivos `.env`, incluso mediante un acceso directo o enlace, y envía solo los tipos de imagen y documento de arriba. Permite solo a personas de confianza si el bot puede ver documentos privados.
+
+## Tareas
+
+`/tasks` (alias `/items`, `/todo`) muestra las tareas del bot de Orca al que está vinculado este chat. Funciona igual en privado y en grupos.
+
+- **Categorías.** Un mensaje con un botón por categoría y su recuento: Te necesita, En curso, En espera, Planificadas, Cerradas.
+- **Lista.** Toca una categoría: sus tareas, 5 por página, con `‹` `›` para paginar y Volver. Toca el botón `#N` de una tarea para abrirla.
+- **Detalle.** La línea de tiempo de la tarea (comentarios, cambios de estado, ediciones, y cuándo cada worker vinculado empezó y terminó, con su resultado en una línea), `‹ anteriores` / `recientes ›`, Actualizar y Volver.
+- **Responder una pregunta.** Si la tarea tiene una pregunta pendiente con opciones, toca una opción y confirma. El puente comprueba que la pregunta sigue siendo la misma y avisa al bot de Orca en el chat para que la registre.
+- **Done y Cancel.** Las tareas abiertas tienen ambos botones. Cada uno pide confirmación en Telegram antes; tras confirmar, el puente avisa al bot de Orca en el chat y el bot cierra la tarea él mismo, así que no es instantáneo: la pantalla dice "Enviado al bot" y la lista la muestra como cerrada cuando el bot ya lo hizo. Si el bot no puede cerrarla (por ejemplo, hay un PR abierto, un worker activo o una espera activa vinculados), te lo dice en el chat; no se fuerza nada.
+
+<p align="center">
+  <img src="docs/images/tasks-categories.png" alt="/tasks: las categorías con su recuento" width="260">
+  <img src="docs/images/tasks-list.png" alt="/tasks: la lista de tareas de una categoría, con un botón #N por tarea" width="260">
+  <img src="docs/images/tasks-detail.png" alt="Detalle de una tarea: tabla de actividad, la pregunta pendiente con botones de opción, Done y Cancel" width="260">
+</p>
+
+Las capturas muestran la interfaz en inglés; el bot responde en el idioma de cada chat.
+
+**Quién puede usarlo.** Los roles con el permiso **/tasks**: Full access y Member lo tienen por defecto, Stranger nunca. **Done** y **Cancel** requieren el permiso aparte **/tasks: cerrar tareas (Done, Cancel)** (mismos valores por defecto). Configura ambos en la pestaña Configuración → **Editar** del puente → **Roles**. En un grupo, todos los que pueden usar el bot allí con ese rol ven los títulos de las tareas; desmarca **/tasks** en el rol o grupo que no deba verlos.
+
+**Cómo se envía.** Las pantallas usan mensajes enriquecidos de Telegram (`sendRichMessage` / `editMessageText` con `rich_message`, Bot API 10.3+): tablas reales, hasta 32768 caracteres. Si Telegram no acepta uno, la misma pantalla sale como mensaje simple con los botones abajo, y el log lo avisa una vez. Los ids internos nunca se muestran y los secretos se ocultan.
+
+**Límites.** Snooze (posponer) no está disponible: la CLI de Orca no tiene comando para ello. Más en `specs/SPEC-tasks.md`, `SPEC-task-detail.md`, `SPEC-task-actions.md`, `SPEC-rich-message.md` y `SPEC-rich-buttons.md`.
 
 ## Respuestas largas y errores
 

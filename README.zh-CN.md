@@ -196,7 +196,7 @@ orca plugin dev reload . --json
 
 每个桥接都有自己的角色（设置标签页 → 该桥接的 **编辑** → **角色（Roles）**）。一个角色包含：
 
-- **它可以做什么**，每项一个复选框：**与机器人聊天（Chat with the bot）**、`/status`、`/bots`、**私聊中的 /new** 和 **群组中的 /new**、**私聊中的 /home** 和 **群组中的 /home**、**私聊中的 /chats 和 /bind** 和 **群组中的 /chats 和 /bind**（这样队友可以开启新的私聊而不会重置群组的共享聊天）、`/rename`、`/sync`、`/automations`、`/tasks`、`/run`，以及 **查看错误详情（私聊） / See error details (private chats)**（私聊中失败回答下方的 [Details] 按钮）。对于 `/run`，可选择 **全部（All）** 或 **仅限这些（Only these）**（自动化）。`/help` 和 `/status` 始终可用，只列出该角色可以做的事，并且只对可以更改它们的角色显示已绑定的聊天和同步状态；每个人看到的 `/` 菜单也跟随其角色。
+- **它可以做什么**，每项一个复选框：**与机器人聊天（Chat with the bot）**、`/status`、`/bots`、**私聊中的 /new** 和 **群组中的 /new**、**私聊中的 /home** 和 **群组中的 /home**、**私聊中的 /chats 和 /bind** 和 **群组中的 /chats 和 /bind**（这样队友可以开启新的私聊而不会重置群组的共享聊天）、`/rename`、`/sync`、`/automations`、`/tasks`、**/tasks：关闭任务（完成、取消）**、`/run`，以及 **查看错误详情（私聊） / See error details (private chats)**（私聊中失败回答下方的 [Details] 按钮）。对于 `/run`，可选择 **全部（All）** 或 **仅限这些（Only these）**（自动化）。`/help` 和 `/status` 始终可用，只列出该角色可以做的事，并且只对可以更改它们的角色显示已绑定的聊天和同步状态；每个人看到的 `/` 菜单也跟随其角色。
 - **给 Orca 机器人的额外提示（Extra prompt for the Orca bot）**，附加在拥有该角色的人所发的每条消息上，例如“Finance user: read-only, answer in plain Spanish”。它是对机器人的提示，而不是锁：桥接只强制执行复选框。人们永远看不到它。
 
 内置三个角色（角色名称是已存储的数据，面板中始终显示英文）：**Full access**（一切）、**Member**（聊天、`/status`、在自己的私聊中使用 `/new`）和 **Stranger**（用于 **Telegram 上的任何人**；它永远无法获得高风险命令）。用 **添加角色（Add role）** 添加你自己的角色，或用 **从以下桥接复制角色（Copy roles from）** 从另一个桥接复制。
@@ -293,6 +293,30 @@ Orca 机器人只能用文本回答，所以插件给了它一个约定：要发
 **只有当桥接被限制为** [仅限这些人和群组（Only these people and groups）](#谁可以与机器人对话) **时，才会发送你电脑上的文件。** 当机器人对所有人开放时，文件引用会得到一行简短的“only when restricted”提示，这样陌生人就无法向机器人索要你的文件；https 链接仍然有效。同样的规则已经适用于 Orca → Telegram 同步和群组的 **跟随对话（Follows the conversation）** 选项。
 
 即使在受限时，Orca 机器人也是以你的权限读取文件，被允许的人可以向它索要文件。插件始终拒绝凭据文件夹（`.ssh`、`.gnupg`、`.aws`、`.azure`、`.kube`、`.docker`、`.config/gcloud`）中的文件和 `.env` 文件，即使通过快捷方式或链接也一样，并且只发送上述图片和文档类型。如果机器人能看到私人文档，请只允许你信任的人。
+
+## 任务
+
+`/tasks`（别名 `/items`、`/todo`）显示当前聊天所绑定的 Orca 机器人的任务。私聊和群组的行为相同。
+
+- **分类。** 一条消息，每个分类一个按钮并带数量：需要你处理、进行中、等待中、已计划、已关闭。
+- **列表。** 点一个分类：其任务每页 5 条，用 `‹` `›` 翻页或点返回。点任务的 `#N` 按钮打开它。
+- **详情。** 任务的动态时间线（评论、状态变化、编辑，以及每个关联 worker 的开始和完成及其一行结果）、`‹ 更早` / `更新 ›`、刷新和返回。
+- **回答问题。** 如果任务有带选项的待回答问题，点一个选项并确认。桥接会检查问题仍是同一个，然后在聊天里告诉 Orca 机器人去记录。
+- **Done 和 Cancel。** 未关闭的任务有这两个按钮。每个都会先在 Telegram 中请求确认；确认后，桥接会在聊天里通知 Orca 机器人，由机器人自己关闭任务，所以不是即时生效：屏幕显示“已发送给机器人”，机器人完成后列表才会显示该任务已关闭。如果机器人无法关闭（例如关联了未合并的 PR、正在运行的 worker 或有效等待），它会在聊天里告诉你；不会强制执行。
+
+<p align="center">
+  <img src="docs/images/tasks-categories.png" alt="/tasks：各分类及其数量" width="260">
+  <img src="docs/images/tasks-list.png" alt="/tasks：某个分类的任务列表，每个任务一个 #N 按钮" width="260">
+  <img src="docs/images/tasks-detail.png" alt="任务详情：动态表格、带选项按钮的待回答问题、Done 和 Cancel" width="260">
+</p>
+
+截图是英文界面；机器人用每个聊天的语言回复。
+
+**谁可以使用。** 拥有 **/tasks** 权限的角色：Full access 和 Member 默认拥有，Stranger 永远没有。**Done** 和 **Cancel** 需要单独的 **/tasks：关闭任务（完成、取消）** 权限（默认值相同）。在设置标签页 → 该桥接的 **编辑** → **角色（Roles）** 中设置。在群组里，以该角色使用机器人的所有人都能看到任务标题；不希望如此的角色或群，请取消勾选 **/tasks**。
+
+**发送方式。** 这些界面使用 Telegram 富消息（`sendRichMessage` / 带 `rich_message` 的 `editMessageText`，Bot API 10.3+）：真正的表格，最多 32768 个字符。如果 Telegram 不接受，同一界面会改为普通消息，按钮放在底部，日志会提示一次。内部 id 从不显示，密钥会被遮盖。
+
+**限制。** 不支持 Snooze（延后）：Orca CLI 没有对应命令。详见 `specs/SPEC-tasks.md`、`SPEC-task-detail.md`、`SPEC-task-actions.md`、`SPEC-rich-message.md` 和 `SPEC-rich-buttons.md`。
 
 ## 长时间回答与错误
 
