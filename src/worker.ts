@@ -3715,6 +3715,12 @@ export class BridgeRuntime {
     return { blocks: view.rich.blocks, skip_entity_detection: true }
   }
 
+  // The bottom keyboard of the rich rendering. An empty one (everything is in the content) is no reply_markup at all.
+  private richMarkup(view: TasksView): TasksView['keyboard'] {
+    const k = view.rich.keyboard ?? view.keyboard
+    return k && k.inline_keyboard.length === 0 ? undefined : k
+  }
+
   private async sendTasksView(token: string, chatId: number | string, view: TasksView, replyToMessageId: number): Promise<void> {
     const rich = this.richOf(view)
     if (!rich) {
@@ -3728,7 +3734,7 @@ export class BridgeRuntime {
           chatId,
           rich,
           replyToMessageId,
-          replyMarkup: view.rich.keyboard ?? view.keyboard,
+          replyMarkup: this.richMarkup(view),
           fallback: { text: view.text, replyMarkup: view.keyboard }
         },
         { proxyUrl: this.config.proxyUrl, timeoutMs: 15_000 }
@@ -3812,7 +3818,7 @@ export class BridgeRuntime {
             chatId: msg.chat.id,
             messageId: msg.message_id,
             rich,
-            replyMarkup: view.rich.keyboard ?? view.keyboard,
+            replyMarkup: this.richMarkup(view),
             fallback: { text: view.text, replyMarkup: view.keyboard }
           },
           options

@@ -7286,20 +7286,27 @@ test('rich /tasks: the overview goes out as blocks with the same keyboard, skip_
     const sent = deps.rich.sent[0]
     assert.equal(sent.replyToMessageId, 101) // the /tasks message
     assert.equal(sent.message.skip_entity_detection, true)
-    assert.deepEqual(sent.replyMarkup?.inline_keyboard.map((r) => r[0].callback_data), ['t:s:needs_you:0', 't:s:in_progress:0'])
+    // the category buttons are in the content; nothing is left for reply_markup
+    assert.equal(sent.replyMarkup, undefined)
+    assert.deepEqual(
+      [...JSON.stringify(sent.message.blocks).matchAll(/"text":"([^"]+)","callback_data":"([^"]+)"/g)].map((m) => [m[1], m[2]]),
+      [['🔴 Needs you', 't:s:needs_you:0'], ['🟡 In progress', 't:s:in_progress:0']]
+    )
     assert.equal(sent.message.blocks[0].type, 'heading')
 
     await within(controller.handleIncomingUpdate(buttonUpdate(2, 43, 43, 't:s:needs_you:0')), 'group')
     assert.equal(deps.editedMessages.length, 0)
     const edit = deps.rich.edited.at(-1)!
     assert.equal(edit.messageId, 901)
-    assert.deepEqual(edit.replyMarkup?.inline_keyboard.flat().map((b) => b.callback_data), ['t:i:1:needs_you:0', 't:l'])
-    const table = edit.message.blocks.find((b) => b.type === 'table')
-    assert.ok(table && table.type === 'table')
-    // the hostile title is one plain-string cell: no typed block, no url/callback field anywhere
+    // the task's button sits in the content (same callback as the old numbered button); only Back stays at the bottom
+    assert.deepEqual(edit.replyMarkup?.inline_keyboard.flat().map((b) => b.callback_data), ['t:l'])
+    const tbl = edit.message.blocks.find((b) => b.type === 'table')
+    assert.ok(tbl && tbl.type === 'table')
+    const first = tbl.cells[0][0].text as { type: string; button: { text: string; callback_data: string; style: string } }
+    assert.deepEqual([first.type, first.button.text, first.button.callback_data, first.button.style], ['button', '#1', 't:i:1:needs_you:0', 'link'])
+    // the hostile title is plain text in the right cell: no typed block, no url field anywhere
     assert.ok(richBlocksText(edit.message.blocks).includes('Decide *pricing* @everyone [x](tg://user?id=1) <tg-button'))
-    assert.ok(!/"(url|callback_data|href)"/.test(richBlocksText(edit.message.blocks)))
-    assert.equal(table.cells[0].length, 3) // # | Task | ❓
+    assert.ok(!/"(url|href)"/.test(JSON.stringify(edit.message.blocks)))
   })
 })
 

@@ -4,6 +4,8 @@
 **Status:** revision 2, implemented on branch feat/task-detail. Builds on SPEC-tasks.md (feat/tasks-command, e84caa0). Owner decisions of this round override revision 1 and SPEC-tasks.md where they differ (see "Owner decisions").
 **Answering the question from Telegram (revision 3):** the Orca CLI cannot answer as the owner (verified, see "Answering"), so the owner decided to **relay the answer to the Orca bot as a chat message**, through the bridge's normal path for a Telegram user's message. It is a *relayed* answer: the bot is asked to record it on the item; it is not the Orca UI's formal answer button.
 
+> Rich rendering: the task buttons (level 2) and the answer options (level 3) are in-content `buttons` blocks, see SPEC-rich-buttons.md; the plain rendering described here is the fallback and is unchanged.
+
 ## Owner decisions (this round)
 1. **One tier.** Member and Full access see the SAME information: everyone with the `tasks` permission. Groups behave like private chats. The only thing never shown is internal ids: `uid`, bot ids, chat ids, `madeBy`, event/dispatch refs, device ids. (This also replaces SPEC-tasks' "Full access also sees the question" rule: level 2 now shows the question snippet to everyone.)
 2. **UI.** Level 2 keeps text lines (`1. #31 Title`) plus a numbered button grid (one row of 5, 5 tasks per page), then `‹ page n/m ›` and `‹ Back`. Level 3 edits the same message: summary, then the latest 10 events chat-style (newest last); buttons `‹ older` `newer ›`, `🔄 Refresh`, `‹ Back` to the list page it came from. No cache, no server-side state, stateless callbacks anchored by event id.
