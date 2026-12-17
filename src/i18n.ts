@@ -333,7 +333,16 @@ const en: Messages = {
       sentToast: 'Sent your answer to the bot',
       staleQuestion: 'This question changed or was already answered.',
       freeTextHint: 'Reply to the bot in this chat to answer.',
-      fields: { title: 'title', doneMeans: 'done means', description: 'description' }
+      fields: { title: 'title', doneMeans: 'done means', description: 'description' },
+      actions: {
+        done: '✅ Done',
+        cancelItem: '✖ Cancel item',
+        confirmDone: (n, title) => `Mark #${n} ${title} as done?`,
+        confirmCancel: (n, title) => `Cancel #${n} ${title}? It will be closed as dropped.`,
+        sent: (n, title) => `📨 Sent to the bot - it will close the item and the task list will show it as closed. #${n} ${title}`,
+        sentToast: 'Sent to the bot',
+        notOpen: 'This task is no longer open.'
+      }
     }
   },
   runUsage: 'Usage: /run <automationId> (see the IDs with /automations, or tap a button there to run one)',
@@ -502,7 +511,16 @@ const ptBR: Messages = {
       sentToast: 'Resposta enviada ao bot',
       staleQuestion: 'Esta pergunta mudou ou já foi respondida.',
       freeTextHint: 'Responda ao bot neste chat para responder.',
-      fields: { title: 'título', doneMeans: 'critério de conclusão', description: 'descrição' }
+      fields: { title: 'título', doneMeans: 'critério de conclusão', description: 'descrição' },
+      actions: {
+        done: '✅ Concluir',
+        cancelItem: '✖ Cancelar tarefa',
+        confirmDone: (n, title) => `Marcar #${n} ${title} como concluída?`,
+        confirmCancel: (n, title) => `Cancelar #${n} ${title}? Ela será encerrada como descartada.`,
+        sent: (n, title) => `📨 Enviado ao bot - ele vai encerrar o item e a lista de tarefas vai mostrá-lo como encerrado. #${n} ${title}`,
+        sentToast: 'Enviado ao bot',
+        notOpen: 'Esta tarefa não está mais aberta.'
+      }
     }
   },
   runUsage: 'Uso: /run <automationId> (veja os IDs com /automations ou toque em um botão de lá para executar)',
@@ -670,7 +688,16 @@ const es: Messages = {
       sentToast: 'Respuesta enviada al bot',
       staleQuestion: 'Esta pregunta cambió o ya fue respondida.',
       freeTextHint: 'Responde al bot en este chat para contestar.',
-      fields: { title: 'título', doneMeans: 'criterio de cierre', description: 'descripción' }
+      fields: { title: 'título', doneMeans: 'criterio de cierre', description: 'descripción' },
+      actions: {
+        done: '✅ Completar',
+        cancelItem: '✖ Cancelar tarea',
+        confirmDone: (n, title) => `¿Marcar #${n} ${title} como completada?`,
+        confirmCancel: (n, title) => `¿Cancelar #${n} ${title}? Se cerrará como descartada.`,
+        sent: (n, title) => `📨 Enviado al bot: cerrará el elemento y la lista de tareas lo mostrará como cerrado. #${n} ${title}`,
+        sentToast: 'Enviado al bot',
+        notOpen: 'Esta tarea ya no está abierta.'
+      }
     }
   },
   runUsage: 'Uso: /run <automationId> (mira los IDs con /automations o toca un botón allí para ejecutarla)',
@@ -837,7 +864,16 @@ const zhCN: Messages = {
       sentToast: '已把你的回答发给机器人',
       staleQuestion: '这个问题已变化或已被回答。',
       freeTextHint: '在此聊天中回复机器人即可回答。',
-      fields: { title: '标题', doneMeans: '完成标准', description: '描述' }
+      fields: { title: '标题', doneMeans: '完成标准', description: '描述' },
+      actions: {
+        done: '✅ 完成',
+        cancelItem: '✖ 取消任务',
+        confirmDone: (n, title) => `将 #${n} ${title} 标记为已完成？`,
+        confirmCancel: (n, title) => `取消 #${n} ${title}？它将作为已放弃关闭。`,
+        sent: (n, title) => `📨 已发送给机器人——它会关闭该事项，任务列表随后会显示为已关闭。#${n} ${title}`,
+        sentToast: '已发送给机器人',
+        notOpen: '该任务已不是未完成状态。'
+      }
     }
   },
   runUsage: '用法：/run <automationId>（可先用 /automations 查看任务 ID 或直接点击按钮运行）',

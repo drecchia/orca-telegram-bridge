@@ -16,6 +16,8 @@ export type RolePermission =
   | 'sync'
   | 'automations'
   | 'tasks'
+  // Done / Cancel of a task from /tasks. On by default for Full access and Member (owner decision), never Stranger.
+  | 'taskActions'
   | 'run'
   // [Details] under a failed answer, in a private chat: the technical cause (token masked).
   | 'errorDetails'
@@ -34,6 +36,7 @@ export const ROLE_PERMISSIONS: readonly RolePermission[] = [
   'sync',
   'automations',
   'tasks',
+  'taskActions',
   'run',
   'errorDetails'
 ]
@@ -67,6 +70,7 @@ export const STRANGER_FORBIDDEN: readonly RolePermission[] = [
   'sync',
   'automations',
   'tasks',
+  'taskActions',
   'errorDetails',
   'run'
 ]
@@ -77,7 +81,7 @@ export function defaultRoles(): BridgeRole[] {
     {
       id: MEMBER_ROLE_ID,
       name: 'Member',
-      permissions: ['chat', 'status', 'newPrivate', 'tasks'],
+      permissions: ['chat', 'status', 'newPrivate', 'tasks', 'taskActions'],
       prompt: '',
       runAutomationIds: null
     },
@@ -209,6 +213,8 @@ export function permissionForCallback(data: string, isGroup: boolean): RolePermi
   if (data === 'c:home') return isGroup ? 'homeGroup' : 'homePrivate'
   if (data.startsWith('s:')) return 'sync'
   if (data.startsWith('r:')) return 'run'
+  // Done / Cancel of a task (ask, confirm): `t:k:`, `t:z:`.
+  if (/^t:[kz]:/.test(data)) return 'taskActions'
   if (data.startsWith('t:')) return 'tasks'
   // [Try again] re-sends a message to the Orca bot; [Details] shows a failure's technical cause.
   if (data.startsWith('x:')) return 'chat'

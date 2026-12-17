@@ -94,3 +94,19 @@ test('/tasks and its aliases need the tasks permission; Full and Member have it,
   const forced = normalizeRoles([{ id: 'stranger', name: 'Stranger', permissions: ['chat', 'tasks'] }])
   assert.ok(!roleAllows(forced[2], 'tasks'))
 })
+
+test('taskActions: needs t:k / t:z callbacks; Full has it, Stranger never; the generic t: still needs tasks', () => {
+  for (const d of ['t:k:7:planned:0:d', 't:z:7:planned:0:c']) assert.equal(permissionForCallback(d, false), 'taskActions')
+  assert.equal(permissionForCallback('t:i:7:planned:0', false), 'tasks')
+  assert.equal(permissionForCallback('t:y:7:needs_you:0:e1:0:0', false), 'tasks')
+  const roles = normalizeRoles([])
+  assert.ok(roleAllows(roles[0], 'taskActions'))
+  const forced = normalizeRoles([{ id: 'stranger', name: 'Stranger', permissions: ['chat', 'taskActions'] }])
+  assert.ok(!roleAllows(forced[2], 'taskActions'))
+})
+
+test('taskActions is on by default for Full and Member, never for Stranger', () => {
+  const [full, member, stranger] = normalizeRoles([])
+  assert.ok(roleAllows(full, 'taskActions') && roleAllows(member, 'taskActions'))
+  assert.ok(!roleAllows(stranger, 'taskActions'))
+})

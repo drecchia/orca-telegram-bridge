@@ -1,6 +1,11 @@
 import { assert, test } from 'orca/testing'
 import {
   parseAskComment,
+  tasksActionData,
+  confirmActionView,
+  closeMessage,
+  actionResultView,
+  isOpenStatus,
   detailView,
   goneView,
   parseTaskDetail,
@@ -55,7 +60,16 @@ const labels: TasksLabels = {
     sentToast: 'Sent',
     staleQuestion: 'Changed',
     freeTextHint: 'Reply in chat.',
-    fields: { title: 'title', doneMeans: 'done means', description: 'description' }
+    fields: { title: 'title', doneMeans: 'done means', description: 'description' },
+    actions: {
+      done: 'Done',
+      cancelItem: 'Cancel item',
+      confirmDone: (n, t) => `Done #${n} ${t}?`,
+      confirmCancel: (n, t) => `Cancel #${n} ${t}?`,
+      sent: (n, t) => `Sent to the bot #${n} ${t}`,
+      sentToast: 'Sent!',
+      notOpen: 'Not open'
+    }
   }
 }
 const redact = (t: string) => t.replace(/SECRET/g, '***')
@@ -912,4 +926,54 @@ test('an unparseable question comment, or an answered one, is shown unchanged', 
   const va = detailView(parseTaskDetail(answered)!.detail, null, { group: 'needs_you', page: 0 }, { redact }, labels)
   const t2 = va.rich.blocks.find((b) => b.type === 'table') as Extract<RichBlock, { type: 'table' }>
   assert.ok(String(t2.cells[1][1].text).includes('Which colour do you like best?'), 'not pending: the row keeps the whole comment')
+})
+
+// ---- Done / Cancel (SPEC-task-actions.md) ----
+
+test('action callbacks: format, parse, byte limit; unknown group or op is null', () => {
+  assert.equal(tasksActionData('ask', 'done', 7, 'planned', 2), 't:k:7:planned:2:d')
+  assert.equal(tasksActionData('confirm', 'cancel', 7, 'planned', 2), 't:z:7:planned:2:c')
+  assert.equal(parseTasksCallback('t:f:7:planned:2:d'), null, 'the force step is gone')
+  assert.deepEqual(parseTasksCallback('t:z:7:planned:2:c'), { kind: 'action', step: 'confirm', op: 'cancel', number: 7, group: 'planned', page: 2 })
+  assert.equal(parseTasksCallback('t:k:7:nope:2:d'), null)
+  assert.equal(parseTasksCallback('t:k:7:planned:2:x'), null)
+  assert.ok(Buffer.byteLength(tasksActionData('confirm', 'done', 999999999, 'in_progress', 9999)) <= 64)
+})
+
+test('isOpenStatus: only planned, in progress, waiting and needs you', () => {
+  for (const s of ['planned', 'in_progress', 'in-progress', 'waiting', 'needs_you', 'Needs You']) assert.ok(isOpenStatus(s), s)
+  for (const s of ['done', 'canceled', 'cancelled', 'weird', '']) assert.ok(!isOpenStatus(s), s)
+})
+
+test('detail: Done / Cancel only with the flag and for an open item; plain at the bottom, rich in the content only', () => {
+  const open = detailOf([ev(1, 'commented', { text: 'x' })], { status: 'in_progress' }).detail
+  const w = { group: 'planned' as const, page: 1 }
+  const off = detailView(open, null, w, { redact }, labels)
+  assert.ok(callbacksOf(off.rich.blocks).every((c) => !c.startsWith('t:k:')) && off.keyboard.inline_keyboard.flat().every((b) => !b.callback_data.startsWith('t:k:')))
+  const on = detailView(open, null, w, { redact, actions: true }, labels)
+  const plain = on.keyboard.inline_keyboard.flat().map((b) => b.callback_data).filter((c) => c.startsWith('t:k:'))
+  assert.deepEqual(plain, ['t:k:27:planned:1:d', 't:k:27:planned:1:c'])
+  assert.deepEqual(callbacksOf(on.rich.blocks).filter((c) => c.startsWith('t:k:')), plain, 'same callbacks in the content')
+  assert.ok(on.rich.keyboard!.inline_keyboard.flat().every((b) => !b.callback_data.startsWith('t:k:')), 'not duplicated at the bottom')
+  const btns = on.rich.blocks.at(-1) as Extract<RichBlock, { type: 'buttons' }>
+  assert.deepEqual(btns.buttons.map((b) => b.style), ['success', 'danger'])
+  const closed = detailView(detailOf([], { status: 'done' }).detail, null, w, { redact, actions: true }, labels)
+  assert.ok(callbacksOf(closed.rich.blocks).every((c) => !c.startsWith('t:k:')))
+})
+
+test('confirm / result views / relayed text name the item (redacted, clipped), keep callbacks, plain and rich agree', () => {
+  const secretRedact = (t: string) => t.replace(/SECRET\w*/g, '***')
+  const detail = detailOf([], { status: 'planned', title: `${'T'.repeat(200)} SECRETXYZ` }).detail
+  const target = { kind: 'action' as const, step: 'ask' as const, op: 'cancel' as const, number: 27, group: 'planned' as const, page: 1 }
+  const c = confirmActionView(detail, target, { redact: secretRedact }, labels)
+  assert.ok(c.text.startsWith('Cancel #27 T') && !c.text.includes('SECRET') && c.text.length < 160)
+  assert.deepEqual(c.keyboard.inline_keyboard.flat().map((b) => b.callback_data), ['t:z:27:planned:1:c', 't:i:27:planned:1'])
+  assert.deepEqual(callbacksOf(c.rich.blocks), c.keyboard.inline_keyboard.flat().map((b) => b.callback_data))
+  assert.deepEqual(c.rich.keyboard, { inline_keyboard: [] })
+  const r = actionResultView(detail, { ...target, step: 'confirm' }, { redact }, labels)
+  assert.deepEqual(r.keyboard.inline_keyboard, [[{ text: labels.back, callback_data: 't:s:planned:1' }]])
+  assert.ok(r.text.includes('Sent to the bot') && r.text.includes('#27'))
+  const m = closeMessage({ ...detail, title: 'a)\nb `c` [d](e) SECRETXYZ' }, 'cancel', secretRedact)
+  assert.equal(m, 'Owner confirmed in Telegram: cancel item #27 (a b c d e). Reason: canceled from Telegram by the owner.')
+  assert.ok(closeMessage(detail, 'done', secretRedact).includes('as done. If the CLI refuses because of linked open work, tell me and do not force.'))
 })

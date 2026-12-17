@@ -240,6 +240,7 @@ const en: PanelMessages = {
     retry: 'Tried again',
     details: 'Opened details',
     answer: 'Answered a task question',
+    taskAction: 'Closed or canceled a task',
     refused: 'Refused',
     access: 'Changed who can talk',
     roles: 'Changed roles',
@@ -266,6 +267,7 @@ const en: PanelMessages = {
     sync: '/sync',
     automations: '/automations',
     tasks: '/tasks',
+    taskActions: '/tasks: close items (Done, Cancel)',
     run: '/run',
     errorDetails: 'See error details (private chats)'
   },
@@ -515,6 +517,7 @@ const ptBR: PanelMessages = {
     retry: 'Tentou de novo',
     details: 'Abriu os detalhes',
     answer: 'Respondeu a pergunta de uma tarefa',
+    taskAction: 'Concluiu ou cancelou uma tarefa',
     refused: 'Recusado',
     access: 'Alterou quem pode conversar',
     roles: 'Alterou os papéis',
@@ -541,6 +544,7 @@ const ptBR: PanelMessages = {
     sync: '/sync',
     automations: '/automations',
     tasks: '/tasks',
+    taskActions: '/tasks: concluir ou cancelar tarefas (Done, Cancel)',
     run: '/run',
     errorDetails: 'Ver detalhes de erros (chats privados)'
   },
@@ -795,6 +799,7 @@ const es: PanelMessages = {
     retry: 'Lo intentó de nuevo',
     details: 'Abrió los detalles',
     answer: 'Respondió la pregunta de una tarea',
+    taskAction: 'Cerró o canceló una tarea',
     refused: 'Rechazado',
     access: 'Cambió quién puede hablar',
     roles: 'Cambió los roles',
@@ -821,6 +826,7 @@ const es: PanelMessages = {
     sync: '/sync',
     automations: '/automations',
     tasks: '/tasks',
+    taskActions: '/tasks: cerrar tareas (Done, Cancel)',
     run: '/run',
     errorDetails: 'Ver detalles de errores (chats privados)'
   },
@@ -1069,6 +1075,7 @@ const zhCN: PanelMessages = {
     retry: '重试了',
     details: '打开了详情',
     answer: '回答了任务的问题',
+    taskAction: '关闭或取消了任务',
     refused: '已拒绝',
     access: '更改了谁可以聊天',
     roles: '更改了角色',
@@ -1095,6 +1102,7 @@ const zhCN: PanelMessages = {
     sync: '/sync',
     automations: '/automations',
     tasks: '/tasks',
+    taskActions: '/tasks：关闭任务（完成、取消）',
     run: '/run',
     errorDetails: '查看错误详情（私聊）'
   },

@@ -190,6 +190,7 @@ export type AuditAction =
   | 'retry'
   | 'details'
   | 'answer'
+  | 'taskAction'
   | 'refused'
   | 'access'
   | 'roles'
