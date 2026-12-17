@@ -15,6 +15,9 @@ export type RolePermission =
   | 'rename'
   | 'sync'
   | 'automations'
+  | 'tasks'
+  // Done / Cancel of a task from /tasks. On by default for Full access and Member (by default), never Stranger.
+  | 'taskActions'
   | 'run'
   // [Details] under a failed answer, in a private chat: the technical cause (token masked).
   | 'errorDetails'
@@ -32,6 +35,8 @@ export const ROLE_PERMISSIONS: readonly RolePermission[] = [
   'rename',
   'sync',
   'automations',
+  'tasks',
+  'taskActions',
   'run',
   'errorDetails'
 ]
@@ -64,6 +69,8 @@ export const STRANGER_FORBIDDEN: readonly RolePermission[] = [
   'rename',
   'sync',
   'automations',
+  'tasks',
+  'taskActions',
   'errorDetails',
   'run'
 ]
@@ -74,7 +81,7 @@ export function defaultRoles(): BridgeRole[] {
     {
       id: MEMBER_ROLE_ID,
       name: 'Member',
-      permissions: ['chat', 'status', 'newPrivate'],
+      permissions: ['chat', 'status', 'newPrivate', 'tasks', 'taskActions'],
       prompt: '',
       runAutomationIds: null
     },
@@ -187,6 +194,10 @@ export function permissionForCommand(command: string, isGroup: boolean): RolePer
       return 'sync'
     case '/automations':
       return 'automations'
+    case '/tasks':
+    case '/items':
+    case '/todo':
+      return 'tasks'
     case '/run':
       return 'run'
     default:
@@ -194,7 +205,7 @@ export function permissionForCommand(command: string, isGroup: boolean): RolePer
   }
 }
 
-/** The permission an inline button needs, from its callback data (`u:`, `b:`, `c:new`, `c:home`, `s:`, `r:`). */
+/** The permission an inline button needs, from its callback data (`u:`, `b:`, `c:new`, `c:home`, `s:`, `r:`, `t:`). */
 export function permissionForCallback(data: string, isGroup: boolean): RolePermission | null {
   if (data.startsWith('u:')) return 'bots'
   if (data.startsWith('b:')) return isGroup ? 'bindGroup' : 'bindPrivate'
@@ -202,6 +213,9 @@ export function permissionForCallback(data: string, isGroup: boolean): RolePermi
   if (data === 'c:home') return isGroup ? 'homeGroup' : 'homePrivate'
   if (data.startsWith('s:')) return 'sync'
   if (data.startsWith('r:')) return 'run'
+  // Done / Cancel of a task (ask, confirm): `t:k:`, `t:z:`.
+  if (/^t:[kz]:/.test(data)) return 'taskActions'
+  if (data.startsWith('t:')) return 'tasks'
   // [Try again] re-sends a message to the Orca bot; [Details] shows a failure's technical cause.
   if (data.startsWith('x:')) return 'chat'
   if (data.startsWith('d:')) return 'errorDetails'

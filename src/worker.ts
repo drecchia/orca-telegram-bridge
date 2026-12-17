@@ -31,6 +31,31 @@ import {
 } from './orca-bridge'
 import { clipQuoted, telegramMessageContext } from './telegram-context'
 import {
+  GROUP_CLI_STATUS,
+  answerMessage,
+  actionResultView,
+  closeMessage,
+  checkAnswer,
+  confirmActionView,
+  isOpenStatus,
+  type ActionTarget,
+  confirmView,
+  detailView,
+  goneView,
+  groupView,
+  itemsOfGroup,
+  sentView,
+  type TasksView,
+  overviewView,
+  parseTasksCallback,
+  type BotItem,
+  type AnswerTarget,
+  type TaskGroup,
+  type TasksCallback,
+  type TasksLabels
+} from './tasks-format'
+import { fitsRichLimits, type InputRichMessage } from './rich-message'
+import {
   extractAttachments,
   loadLocalAttachment,
   type AttachmentProblem,
@@ -62,6 +87,7 @@ import {
   permissionForCallback,
   permissionForCommand,
   resolveRole,
+  ROLE_PERMISSIONS,
   roleAllows,
   roleMayRun,
   type BridgeRole
@@ -72,6 +98,7 @@ import {
   type ExtractedTable
 } from './table-render'
 import {
+  createRichSender,
   createTelegramClient,
   markdownToTelegramHtml,
   splitTelegramMessage,
@@ -83,6 +110,7 @@ import {
   type TelegramCallbackQuery,
   type TelegramChat,
   type TelegramChatMemberUpdated,
+  type RichSender,
   type TelegramClient,
   type TelegramDocument,
   type TelegramInlineKeyboardButton,
@@ -127,6 +155,8 @@ const AUDIT_KEEP_MS = 90 * 24 * 60 * 60 * 1000
 const MAX_AUDIT = 2000
 const AUDIT_PAGE = 500
 const MAX_DETAIL_CHARS = 500
+// /tasks follows nextCursor at most this many times (100 items each) for one category.
+const MAX_TASK_REQUESTS = 10
 const MAX_LOG_DETAILS_CHARS = 3000
 const MAX_STDERR_DETAIL_CHARS = 1500
 const STACK_DETAIL_LINES = 8
@@ -171,6 +201,8 @@ export type BridgeDeps = {
   telegram: TelegramClient
   orcaCli: OrcaCliRunner
   renderTable?: (table: ExtractedTable) => Promise<Buffer | null>
+  // false = never use rich messages (tests; the plain path is the fallback anyway).
+  richMessages?: boolean
   downloadDir?: string
   // How long an album's items are held for the rest of it (tests).
   albumWindowMs?: number
@@ -443,6 +475,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 type ErrorContext = Record<string, string | number | boolean | null | undefined>
+type TaskShown = NonNullable<Awaited<ReturnType<OrcaCliRunner['showBotItem']>>>
 type DispatchParams = Parameters<typeof dispatchToOrcaBotAndWait>[1]
 type DispatchResult = Awaited<ReturnType<typeof dispatchToOrcaBotAndWait>>
 // `sent` turns true once sendToBot resolved: from then on the Orca bot has the message.
@@ -771,6 +804,12 @@ function traceTelegram(client: TelegramClient, tracer: Tracer): TelegramClient {
         () => client.sendMessage(token, params, options),
         (sent) => `message ${sent.message_id}`
       ),
+    sendRichMessage: (token, params, options) =>
+      trace(
+        `sendRichMessage chat=${params.chatId} ${params.richMessage.blocks.length} blocks`,
+        () => client.sendRichMessage(token, params, options),
+        (sent) => `message ${sent.message_id}`
+      ),
     answerCallbackQuery: (token, params, options) =>
       trace('answerCallbackQuery', () => client.answerCallbackQuery(token, params, options)),
     sendPhoto: (token, params, options) =>
@@ -810,6 +849,10 @@ function traceTelegram(client: TelegramClient, tracer: Tracer): TelegramClient {
       trace(`editMessageText chat=${params.chatId} message=${params.messageId} ${params.text.length} chars`, () =>
         client.editMessageText(token, params, options)
       ),
+    editRichMessage: (token, params, options) =>
+      trace(`editRichMessage chat=${params.chatId} message=${params.messageId} ${params.richMessage.blocks.length} blocks`, () =>
+        client.editRichMessage(token, params, options)
+      ),
     deleteMessage: (token, chatId, messageId, options) =>
       trace(`deleteMessage chat=${chatId} message=${messageId}`, () =>
         client.deleteMessage(token, chatId, messageId, options)
@@ -845,6 +888,14 @@ function traceOrcaCli(cli: OrcaCliRunner, tracer: Tracer): OrcaCliRunner {
     listAutomations: () =>
       trace('orca automations list', () => cli.listAutomations(), (list) => `${list.length} automation(s)`),
     runAutomation: (id) => trace(`orca automations run ${id}`, () => cli.runAutomation(id)),
+    listBotItems: (botName, options) =>
+      trace(
+        `orca bot item list --bot ${botName}${options?.status ? ` --status ${options.status}` : options?.all ? ' --all' : ''}${options?.cursor ? ' --cursor …' : ''}`,
+        () => cli.listBotItems(botName, options),
+        (page) => `${page.items.length} item(s)`
+      ),
+    showBotItem: (number) =>
+      trace(`orca bot item show ${number}`, () => cli.showBotItem(number), (shown) => (shown ? `${shown.detail.events.length} event(s)` : 'no item')),
     sendToBot: (params) =>
       trace(
         `orca orchestration send --to bot:${params.botName} --chat ${params.chatId}`,
@@ -3458,6 +3509,19 @@ export class BridgeRuntime {
       return true
     }
 
+    if (cmd === '/tasks' || cmd === '/items' || cmd === '/todo') {
+      // The overview: one button per category with its count. Everything after is a button that
+      // edits this message; nothing is kept here.
+      try {
+        const view = await this.tasksOverview(binding.botName)
+        await this.sendTasksView(token, msg.chat.id, view, msg.message_id)
+      } catch (err) {
+        const text = await this.tasksFailure(err, role, msg.chat)
+        await this.safeSendTelegram(token, msg.chat.id, text, msg.message_id)
+      }
+      return true
+    }
+
     if (cmd === '/run') {
       if (!arg) {
         await this.safeSendTelegram(
@@ -3594,6 +3658,11 @@ export class BridgeRuntime {
       return
     }
 
+    if (data.startsWith('t:')) {
+      await this.handleTasksButton(token, cq, binding.botName, binding.botId, data)
+      return
+    }
+
     if (data.startsWith('r:')) {
       const automationId = data.slice(2)
       try {
@@ -3618,6 +3687,297 @@ export class BridgeRuntime {
     }
 
     await this.safeAnswerCallbackQuery(token, cq.id)
+  }
+
+  // ---- /tasks: stateless, every call reads the CLI again ----
+
+  private tasksLabels(): TasksLabels {
+    return this.i18n.tasks
+  }
+
+  private richSender?: RichSender
+
+  // The one sender of rich messages: falls back to the plain methods when Telegram refuses the rich one,
+  // and says so at warn the first time (per kind) only.
+  private rich(): RichSender {
+    this.richSender ??= createRichSender(this.deps.telegram, async ({ kind, method, error, first }) => {
+      await this.appendLog(
+        first ? 'warn' : 'debug',
+        'telegram',
+        kind === 'unsupported'
+          ? `Telegram does not support ${method}; sending plain messages instead until the bridge restarts.`
+          : `Telegram rejected a rich message (${method}); sent it as plain text instead.`,
+        describeError(error)
+      )
+    })
+    return this.richSender
+  }
+
+  // The rich form of a /tasks screen, or null when it should go plain (switched off, or past a limit).
+  private richOf(view: TasksView): InputRichMessage | null {
+    if (this.deps.richMessages === false || !fitsRichLimits(view.rich.blocks)) return null
+    // skip_entity_detection: a task title with @name, /command, #tag or a URL must not become a mention, command or link.
+    return { blocks: view.rich.blocks, skip_entity_detection: true }
+  }
+
+  // The bottom keyboard of the rich rendering. An empty one (everything is in the content) is no reply_markup at all.
+  private richMarkup(view: TasksView): TasksView['keyboard'] {
+    const k = view.rich.keyboard ?? view.keyboard
+    return k && k.inline_keyboard.length === 0 ? undefined : k
+  }
+
+  private async sendTasksView(token: string, chatId: number | string, view: TasksView, replyToMessageId: number): Promise<void> {
+    const rich = this.richOf(view)
+    if (!rich) {
+      await this.safeSendTelegram(token, chatId, view.text, replyToMessageId, false, view.keyboard)
+      return
+    }
+    try {
+      await this.rich().sendRich(
+        token,
+        {
+          chatId,
+          rich,
+          replyToMessageId,
+          replyMarkup: this.richMarkup(view),
+          fallback: { text: view.text, replyMarkup: view.keyboard }
+        },
+        { proxyUrl: this.config.proxyUrl, timeoutMs: 15_000 }
+      )
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      await this.appendLog('error', 'telegram', `Failed sending Telegram reply: ${message}`, describeError(err, { tgChatId: chatId, replyToMessageId }))
+    }
+  }
+
+  private async tasksOverview(botName: string): Promise<TasksView> {
+    const page = await this.deps.orcaCli.listBotItems(botName)
+    return overviewView(botName, page.counts, this.tasksLabels())
+  }
+
+  // One group's items: the status-filtered list (Other: all of them), following nextCursor, capped.
+  private async tasksGroupItems(botName: string, group: TaskGroup): Promise<BotItem[]> {
+    const items: BotItem[] = []
+    let cursor: string | undefined
+    for (let request = 0; request < MAX_TASK_REQUESTS; request++) {
+      const page = await this.deps.orcaCli.listBotItems(botName, {
+        ...(group === 'other' ? { all: true } : { status: GROUP_CLI_STATUS[group] }),
+        limit: 100,
+        ...(cursor ? { cursor } : {})
+      })
+      items.push(...page.items)
+      if (!page.nextCursor) break
+      cursor = page.nextCursor
+    }
+    return itemsOfGroup(group, items)
+  }
+
+  // The warn log as /automations does; a plain line unless the role may see technical detail.
+  private async tasksFailure(err: unknown, role: BridgeRole, chat: TelegramChat): Promise<string> {
+    const message = err instanceof Error ? err.message : String(err)
+    await this.appendLog('warn', 'orca-cli', `Listing Orca tasks failed: ${message}`, describeError(err, { tgChatId: String(chat.id) }))
+    this.emitState()
+    // Technical detail like [Details]: only in a private chat, and only for a role that has errorDetails.
+    return !isGroupChat(chat) && roleAllows(role, 'errorDetails')
+      ? this.i18n.tasks.failedDetail(truncateText(this.redact(message), MAX_DETAIL_CHARS))
+      : this.i18n.tasks.failed
+  }
+
+  // One task, read again on every tap. A task that is gone, or that another bot owns
+  // (`orca bot item show` is per computer, not per bot), is null; its owner id is never shown.
+  private async fetchTask(bot: { id: string | undefined; name: string }, number: number): Promise<TaskShown | null> {
+    let shown: Awaited<ReturnType<OrcaCliRunner['showBotItem']>>
+    try {
+      shown = await this.deps.orcaCli.showBotItem(number)
+    } catch (err) {
+      if (err instanceof Error && /No item \d+|not.?found/i.test(err.message)) return null
+      throw err
+    }
+    if (!shown || shown.detail.number !== number || (bot.id ? shown.ownerBotId !== bot.id : shown.ownerBotName !== bot.name)) return null
+    return shown
+  }
+
+  // Level 3.
+  private async tasksDetail(
+    bot: { id: string | undefined; name: string },
+    target: Extract<TasksCallback, { kind: 'detail' }>,
+    actions = false
+  ): Promise<TasksView> {
+    const where = { group: target.group, page: target.page }
+    const shown = await this.fetchTask(bot, target.number)
+    if (!shown) return goneView(where, this.tasksLabels())
+    return detailView(shown.detail, target.anchor, where, { redact: (text) => this.redact(text), actions }, this.tasksLabels())
+  }
+
+  private async editTasksMessage(
+    token: string,
+    msg: TelegramMessage,
+    view: TasksView
+  ): Promise<void> {
+    const options = { proxyUrl: this.config.proxyUrl, timeoutMs: 15_000 }
+    const rich = this.richOf(view)
+    try {
+      if (rich) {
+        await this.rich().editRich(
+          token,
+          {
+            chatId: msg.chat.id,
+            messageId: msg.message_id,
+            rich,
+            replyMarkup: this.richMarkup(view),
+            fallback: { text: view.text, replyMarkup: view.keyboard }
+          },
+          options
+        )
+      } else {
+        await this.deps.telegram.editMessageText(token, { chatId: msg.chat.id, messageId: msg.message_id, text: view.text, replyMarkup: view.keyboard }, options)
+      }
+    } catch (err) {
+      // Tapping what is already shown changes nothing; Telegram calls that an error.
+      if (!(err instanceof Error && /not modified/i.test(err.message))) throw err
+    }
+  }
+
+  // Answering a question: the bot is asked, in chat, to record the option on the item (the Orca CLI
+  // cannot answer as the owner). Both taps re-read the task and check the question is still the
+  // one the button was made for; the first only asks for confirmation, the second sends.
+  private async handleTaskAnswer(
+    token: string,
+    cq: TelegramCallbackQuery,
+    msg: TelegramMessage,
+    bot: { id: string | undefined; name: string },
+    target: AnswerTarget
+  ): Promise<void> {
+    const labels = this.tasksLabels()
+    const where = { group: target.group, page: target.page }
+    const redact = { redact: (text: string) => this.redact(text), actions: roleAllows(this.roleOf(String(cq.from.id), msg.chat), 'taskActions') }
+    const shown = await this.fetchTask(bot, target.number)
+    const check = shown ? checkAnswer(shown.detail, true, target) : ({ ok: false, why: 'gone' } as const)
+    if (!shown || !check.ok) {
+      await this.appendLog('info', 'bridge', `Refused task answer #${target.number} in chat ${msg.chat.id}: ${check.ok ? 'gone' : check.why}.`)
+      await this.auditTelegram(cq.from, msg.chat, 'answer', 'refused', `#${target.number}`)
+      await this.safeAnswerCallbackQuery(token, cq.id, labels.detail.staleQuestion, true)
+      await this.editTasksMessage(
+        token,
+        msg,
+        shown ? detailView(shown.detail, null, where, redact, labels) : goneView(where, labels)
+      )
+      return
+    }
+    if (target.step === 'ask') {
+      await this.editTasksMessage(token, msg, confirmView(shown.detail, check.option, target, redact, labels))
+      await this.safeAnswerCallbackQuery(token, cq.id)
+      return
+    }
+    await this.safeAnswerCallbackQuery(token, cq.id, labels.detail.sentToast)
+    await this.auditTelegram(cq.from, msg.chat, 'answer', 'done', `#${target.number}`)
+    await this.appendLog('info', 'bridge', `Relaying a task answer for #${target.number} from ${cq.from.id} in chat ${msg.chat.id} to the Orca bot.`)
+    await this.editTasksMessage(token, msg, sentView(check.option, target, redact, labels))
+    // Said to the bot like any message of this person: same path, sender label, role prompt and reply.
+    // No reply context: /tasks may have been sent as a reply, and that is not part of this answer.
+    const said: TelegramMessage = { ...msg, reply_to_message: undefined, from: cq.from, text: answerMessage(shown.detail, check.option, check.prompt, check.decisions) }
+    const rerun = (signal: AbortSignal | undefined) => this.processAuthorizedMessage(said, said.text ?? '', null, null, signal, 0)
+    try {
+      await rerun(this.pollAbort?.signal)
+    } catch (err) {
+      await this.messageFailed(err, said, 0, false, rerun)
+    }
+    // The bot's turn is over: show where the task stands now (best effort).
+    try {
+      const fresh = await this.fetchTask(bot, target.number)
+      await this.editTasksMessage(token, msg, fresh ? detailView(fresh.detail, null, where, redact, labels) : goneView(where, labels))
+    } catch {
+      // The notice stays; the Refresh button is under it.
+    }
+  }
+
+  // Done / Cancel of an open item. Every tap re-reads the item: the first only asks for confirmation, the second
+  // relays the request to the bot (refused first if the item is gone or no longer open).
+  private async handleTaskAction(
+    token: string,
+    cq: TelegramCallbackQuery,
+    msg: TelegramMessage,
+    bot: { id: string | undefined; name: string },
+    target: ActionTarget,
+    role: BridgeRole
+  ): Promise<void> {
+    const labels = this.tasksLabels()
+    const where = { group: target.group, page: target.page }
+    const redact = { redact: (text: string) => this.redact(text), actions: roleAllows(role, 'taskActions') }
+    const shown = await this.fetchTask(bot, target.number)
+    if (!shown || !isOpenStatus(shown.detail.status)) {
+      await this.appendLog('info', 'bridge', `Refused task ${target.op} #${target.number} in chat ${msg.chat.id}: ${shown ? 'not open' : 'gone'}.`)
+      await this.auditTelegram(cq.from, msg.chat, 'taskAction', 'refused', `#${target.number} ${target.op}`)
+      await this.safeAnswerCallbackQuery(token, cq.id, labels.detail.actions.notOpen, true)
+      await this.editTasksMessage(token, msg, shown ? detailView(shown.detail, null, where, redact, labels) : goneView(where, labels))
+      return
+    }
+    if (target.step === 'ask') {
+      await this.editTasksMessage(token, msg, confirmActionView(shown.detail, target, redact, labels))
+      await this.safeAnswerCallbackQuery(token, cq.id)
+      return
+    }
+    // The CLI writes (done, cancel) only from the bot's own chat, so the plugin cannot close the item itself:
+    // the confirmed request goes to the bot as a chat message, like an answer, and the bot runs the command.
+    await this.auditTelegram(cq.from, msg.chat, 'taskAction', 'done', `#${target.number} ${target.op} (relayed)`)
+    await this.appendLog('info', 'bridge', `Relaying task ${target.op} #${target.number} from ${cq.from.id} in chat ${msg.chat.id} to the Orca bot.`)
+    await this.safeAnswerCallbackQuery(token, cq.id, labels.detail.actions.sentToast)
+    await this.editTasksMessage(token, msg, actionResultView(shown.detail, target, redact, labels))
+    // No reply context: /tasks may have been sent as a reply, and that is not part of this request.
+    const text = closeMessage(shown.detail, target.op, redact.redact)
+    const said: TelegramMessage = { ...msg, reply_to_message: undefined, from: cq.from, text }
+    const rerun = (signal: AbortSignal | undefined) => this.processAuthorizedMessage(said, text, null, null, signal, 0)
+    try {
+      await rerun(this.pollAbort?.signal)
+    } catch (err) {
+      await this.messageFailed(err, said, 0, false, rerun)
+    }
+  }
+
+  private async handleTasksButton(
+    token: string,
+    cq: TelegramCallbackQuery,
+    botName: string,
+    botId: string | undefined,
+    data: string
+  ): Promise<void> {
+    const msg = cq.message
+    if (!msg) return
+    const tgChatId = String(msg.chat.id)
+    const role = this.roleOf(String(cq.from.id), msg.chat)
+    const target = parseTasksCallback(data)
+    // A malformed button (not one this bridge made) shows the overview.
+    try {
+      let view: TasksView
+      if (target?.kind === 'group') {
+        const items = await this.tasksGroupItems(botName, target.group)
+        view = groupView(
+          target.group,
+          items,
+          target.page,
+          { redact: (text) => this.redact(text) },
+          this.tasksLabels()
+        )
+      } else if (target?.kind === 'detail') {
+        view = await this.tasksDetail({ id: botId, name: botName }, target, roleAllows(role, 'taskActions'))
+      } else if (target?.kind === 'action') {
+        await this.handleTaskAction(token, cq, msg, { id: botId, name: botName }, target, role)
+        return
+      } else if (target?.kind === 'answer') {
+        await this.handleTaskAnswer(token, cq, msg, { id: botId, name: botName }, target)
+        return
+      } else if (target?.kind === 'noop') {
+        await this.safeAnswerCallbackQuery(token, cq.id)
+        return
+      } else {
+        view = await this.tasksOverview(botName)
+      }
+      await this.editTasksMessage(token, msg, view)
+      await this.safeAnswerCallbackQuery(token, cq.id)
+    } catch (err) {
+      const text = await this.tasksFailure(err, role, msg.chat)
+      await this.safeAnswerCallbackQuery(token, cq.id, text.slice(0, 190), true)
+    }
   }
 
   private async resetChatSessionForBinding(tgChatId: string, binding: ChatBinding): Promise<void> {
@@ -4691,6 +5051,9 @@ function isRepeatedFailure(failures: Map<string, string>, site: string, err: unk
 // Set before the 0.4.0 settings are copied into "Bridge 1" and cleared last, so a start after a
 // crash in the middle resumes the same bridge instead of making a second one.
 const STORAGE_MIGRATION_ID = 'migration.bridgeId'
+// Set once the built-in Member roles of existing bridges have been given 'tasks'.
+const STORAGE_TASKS_MIGRATION = 'migration.tasksPermission'
+const STORAGE_TASK_ACTIONS_MIGRATION = 'migration.taskActionsPermission'
 
 // Runs every bridge side by side and owns what they share: the bridge list, the Orca bot list,
 // the log, debug logging, the status bar and the panel requests.
@@ -4793,7 +5156,12 @@ export class BridgeManager {
 
   private async loadBridges(): Promise<StoredBridge[]> {
     const saved = await this.orca.storage.get(STORAGE_BRIDGES)
-    if (!Array.isArray(saved)) return [await this.migrateLegacy()]
+    if (!Array.isArray(saved)) {
+      // Nothing saved yet: the default Member role already has 'tasks' and 'taskActions'.
+      await this.orca.storage.set(STORAGE_TASKS_MIGRATION, true)
+      await this.orca.storage.set(STORAGE_TASK_ACTIONS_MIGRATION, true)
+      return [await this.migrateLegacy()]
+    }
     // A migration that stopped after recording the bridge still has old keys to delete.
     if (typeof (await this.orca.storage.get(STORAGE_MIGRATION_ID)) === 'string') {
       await this.dropLegacy()
@@ -4804,6 +5172,30 @@ export class BridgeManager {
       const id = raw.id
       if (typeof id !== 'string' || !id || bridges.some((b) => b.id === id)) continue
       bridges.push(readStoredBridge(raw, id, `Bridge ${i + 1}`))
+    }
+    // 0.21: /tasks. A Member saved before it gets the permission once; after that an admin's choice stays.
+    if ((await this.orca.storage.get(STORAGE_TASKS_MIGRATION)) !== true) {
+      for (const b of bridges) {
+        b.roles = b.roles.map((r) =>
+          r.id === MEMBER_ROLE_ID && !r.permissions.includes('tasks')
+            ? { ...r, permissions: ROLE_PERMISSIONS.filter((p) => p === 'tasks' || r.permissions.includes(p)) }
+            : r
+        )
+      }
+      await this.orca.storage.set(STORAGE_BRIDGES, toPlainJson(bridges))
+      await this.orca.storage.set(STORAGE_TASKS_MIGRATION, true)
+    }
+    // Done / Cancel from /tasks (by default, Members too). A Member saved before it gets the permission once; after that an admin's choice stays.
+    if ((await this.orca.storage.get(STORAGE_TASK_ACTIONS_MIGRATION)) !== true) {
+      for (const b of bridges) {
+        b.roles = b.roles.map((r) =>
+          r.id === MEMBER_ROLE_ID && !r.permissions.includes('taskActions')
+            ? { ...r, permissions: ROLE_PERMISSIONS.filter((p) => p === 'taskActions' || r.permissions.includes(p)) }
+            : r
+        )
+      }
+      await this.orca.storage.set(STORAGE_BRIDGES, toPlainJson(bridges))
+      await this.orca.storage.set(STORAGE_TASK_ACTIONS_MIGRATION, true)
     }
     return bridges
   }

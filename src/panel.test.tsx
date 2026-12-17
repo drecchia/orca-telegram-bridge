@@ -1687,7 +1687,7 @@ test('roles: a ticked permission and the prompt are saved; Full and Stranger loc
   await openRoles(view)
   const member = view.find({ type: 'Collapsible', label: 'Member' })
   assert.ok(member)
-  assert.equal(member.props.description, 'can: chat, /status, /new in private')
+  assert.equal(member.props.description, 'can: chat, /status, /new in private, /tasks, /tasks: close items (Done, Cancel)')
 
   await view.toggle({ type: 'Collapsible', label: 'Member' })
   assert.equal(view.find({ testId: 'perm:member:sync' })!.label, '/sync')
@@ -1701,7 +1701,7 @@ test('roles: a ticked permission and the prompt are saved; Full and Stranger loc
   assert.ok(view.find({ text: PROMPT_HELPER }))
 
   await view.toggle({ type: 'Collapsible', label: 'Stranger' })
-  for (const p of ['bots', 'newGroup', 'homePrivate', 'homeGroup', 'bindPrivate', 'bindGroup', 'rename', 'sync', 'automations', 'run', 'errorDetails']) {
+  for (const p of ['bots', 'newGroup', 'homePrivate', 'homeGroup', 'bindPrivate', 'bindGroup', 'rename', 'sync', 'automations', 'taskActions', 'run', 'errorDetails']) {
     const box = view.find({ testId: `perm:stranger:${p}` })
     assert.ok(box, p)
     assert.equal(box.disabled, true, p)
@@ -1718,7 +1718,7 @@ test('roles: a ticked permission and the prompt are saved; Full and Stranger loc
   await view.press({ text: 'Save' })
   assert.equal(saved.length, 1)
   const role = savedRole(saved[0], 'member')
-  assert.deepEqual(role.permissions, ['chat', 'status', 'newPrivate', 'sync'])
+  assert.deepEqual(role.permissions, ['chat', 'status', 'newPrivate', 'sync', 'tasks', 'taskActions'])
   assert.equal(role.prompt, 'Answer in short sentences.')
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
