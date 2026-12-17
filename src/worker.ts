@@ -40,6 +40,7 @@ import {
   groupView,
   itemsOfGroup,
   sentView,
+  type TasksView,
   overviewView,
   parseTasksCallback,
   type BotItem,
@@ -48,6 +49,7 @@ import {
   type TasksCallback,
   type TasksLabels
 } from './tasks-format'
+import { fitsRichLimits, type InputRichMessage } from './rich-message'
 import {
   extractAttachments,
   loadLocalAttachment,
@@ -91,6 +93,7 @@ import {
   type ExtractedTable
 } from './table-render'
 import {
+  createRichSender,
   createTelegramClient,
   markdownToTelegramHtml,
   splitTelegramMessage,
@@ -102,6 +105,7 @@ import {
   type TelegramCallbackQuery,
   type TelegramChat,
   type TelegramChatMemberUpdated,
+  type RichSender,
   type TelegramClient,
   type TelegramDocument,
   type TelegramInlineKeyboardButton,
@@ -192,6 +196,8 @@ export type BridgeDeps = {
   telegram: TelegramClient
   orcaCli: OrcaCliRunner
   renderTable?: (table: ExtractedTable) => Promise<Buffer | null>
+  // false = never use rich messages (tests; the plain path is the fallback anyway).
+  richMessages?: boolean
   downloadDir?: string
   // How long an album's items are held for the rest of it (tests).
   albumWindowMs?: number
@@ -793,6 +799,12 @@ function traceTelegram(client: TelegramClient, tracer: Tracer): TelegramClient {
         () => client.sendMessage(token, params, options),
         (sent) => `message ${sent.message_id}`
       ),
+    sendRichMessage: (token, params, options) =>
+      trace(
+        `sendRichMessage chat=${params.chatId} ${params.richMessage.blocks.length} blocks`,
+        () => client.sendRichMessage(token, params, options),
+        (sent) => `message ${sent.message_id}`
+      ),
     answerCallbackQuery: (token, params, options) =>
       trace('answerCallbackQuery', () => client.answerCallbackQuery(token, params, options)),
     sendPhoto: (token, params, options) =>
@@ -831,6 +843,10 @@ function traceTelegram(client: TelegramClient, tracer: Tracer): TelegramClient {
     editMessageText: (token, params, options) =>
       trace(`editMessageText chat=${params.chatId} message=${params.messageId} ${params.text.length} chars`, () =>
         client.editMessageText(token, params, options)
+      ),
+    editRichMessage: (token, params, options) =>
+      trace(`editRichMessage chat=${params.chatId} message=${params.messageId} ${params.richMessage.blocks.length} blocks`, () =>
+        client.editRichMessage(token, params, options)
       ),
     deleteMessage: (token, chatId, messageId, options) =>
       trace(`deleteMessage chat=${chatId} message=${messageId}`, () =>
@@ -3493,7 +3509,7 @@ export class BridgeRuntime {
       // edits this message; nothing is kept here.
       try {
         const view = await this.tasksOverview(binding.botName)
-        await this.safeSendTelegram(token, msg.chat.id, view.text, msg.message_id, false, view.keyboard)
+        await this.sendTasksView(token, msg.chat.id, view, msg.message_id)
       } catch (err) {
         const text = await this.tasksFailure(err, role, msg.chat)
         await this.safeSendTelegram(token, msg.chat.id, text, msg.message_id)
@@ -3674,7 +3690,56 @@ export class BridgeRuntime {
     return this.i18n.tasks
   }
 
-  private async tasksOverview(botName: string): Promise<{ text: string; keyboard?: TelegramInlineKeyboardMarkup }> {
+  private richSender?: RichSender
+
+  // The one sender of rich messages: falls back to the plain methods when Telegram refuses the rich one,
+  // and says so at warn the first time (per kind) only.
+  private rich(): RichSender {
+    this.richSender ??= createRichSender(this.deps.telegram, async ({ kind, method, error, first }) => {
+      await this.appendLog(
+        first ? 'warn' : 'debug',
+        'telegram',
+        kind === 'unsupported'
+          ? `Telegram does not support ${method}; sending plain messages instead until the bridge restarts.`
+          : `Telegram rejected a rich message (${method}); sent it as plain text instead.`,
+        describeError(error)
+      )
+    })
+    return this.richSender
+  }
+
+  // The rich form of a /tasks screen, or null when it should go plain (switched off, or past a limit).
+  private richOf(view: TasksView): InputRichMessage | null {
+    if (this.deps.richMessages === false || !fitsRichLimits(view.rich.blocks)) return null
+    // skip_entity_detection: a task title with @name, /command, #tag or a URL must not become a mention, command or link.
+    return { blocks: view.rich.blocks, skip_entity_detection: true }
+  }
+
+  private async sendTasksView(token: string, chatId: number | string, view: TasksView, replyToMessageId: number): Promise<void> {
+    const rich = this.richOf(view)
+    if (!rich) {
+      await this.safeSendTelegram(token, chatId, view.text, replyToMessageId, false, view.keyboard)
+      return
+    }
+    try {
+      await this.rich().sendRich(
+        token,
+        {
+          chatId,
+          rich,
+          replyToMessageId,
+          replyMarkup: view.rich.keyboard ?? view.keyboard,
+          fallback: { text: view.text, replyMarkup: view.keyboard }
+        },
+        { proxyUrl: this.config.proxyUrl, timeoutMs: 15_000 }
+      )
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      await this.appendLog('error', 'telegram', `Failed sending Telegram reply: ${message}`, describeError(err, { tgChatId: chatId, replyToMessageId }))
+    }
+  }
+
+  private async tasksOverview(botName: string): Promise<TasksView> {
     const page = await this.deps.orcaCli.listBotItems(botName)
     return overviewView(botName, page.counts, this.tasksLabels())
   }
@@ -3725,7 +3790,7 @@ export class BridgeRuntime {
   private async tasksDetail(
     bot: { id: string | undefined; name: string },
     target: Extract<TasksCallback, { kind: 'detail' }>
-  ): Promise<{ text: string; keyboard?: TelegramInlineKeyboardMarkup }> {
+  ): Promise<TasksView> {
     const where = { group: target.group, page: target.page }
     const shown = await this.fetchTask(bot, target.number)
     if (!shown) return goneView(where, this.tasksLabels())
@@ -3735,14 +3800,26 @@ export class BridgeRuntime {
   private async editTasksMessage(
     token: string,
     msg: TelegramMessage,
-    view: { text: string; keyboard?: TelegramInlineKeyboardMarkup }
+    view: TasksView
   ): Promise<void> {
+    const options = { proxyUrl: this.config.proxyUrl, timeoutMs: 15_000 }
+    const rich = this.richOf(view)
     try {
-      await this.deps.telegram.editMessageText(
-        token,
-        { chatId: msg.chat.id, messageId: msg.message_id, text: view.text, replyMarkup: view.keyboard },
-        { proxyUrl: this.config.proxyUrl, timeoutMs: 15_000 }
-      )
+      if (rich) {
+        await this.rich().editRich(
+          token,
+          {
+            chatId: msg.chat.id,
+            messageId: msg.message_id,
+            rich,
+            replyMarkup: view.rich.keyboard ?? view.keyboard,
+            fallback: { text: view.text, replyMarkup: view.keyboard }
+          },
+          options
+        )
+      } else {
+        await this.deps.telegram.editMessageText(token, { chatId: msg.chat.id, messageId: msg.message_id, text: view.text, replyMarkup: view.keyboard }, options)
+      }
     } catch (err) {
       // Tapping what is already shown changes nothing; Telegram calls that an error.
       if (!(err instanceof Error && /not modified/i.test(err.message))) throw err
@@ -3816,7 +3893,7 @@ export class BridgeRuntime {
     const target = parseTasksCallback(data)
     // A malformed button (not one this bridge made) shows the overview.
     try {
-      let view: { text: string; keyboard?: TelegramInlineKeyboardMarkup }
+      let view: TasksView
       if (target?.kind === 'group') {
         const items = await this.tasksGroupItems(botName, target.group)
         view = groupView(

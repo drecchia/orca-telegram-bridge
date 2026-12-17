@@ -1,6 +1,7 @@
 // /tasks: the pure parts. Groups the statuses of `orca bot item list --json`, parses its answer
 // through a whitelist, and builds the texts and inline keyboards of the two levels. No state: every
 // button carries what it needs in its callback data (`t:l`, `t:s:<group>:<page>`).
+import { cell, heading, paragraph, paragraphs, bulletList, quote, richChars, table, type RichBlock, type RichTableCell } from './rich-message'
 
 /** The one page of `orca bot item list --json` the bridge keeps: only what may ever be shown. */
 export type BotItem = { number: number; title: string; status: string; question?: string }
@@ -181,17 +182,30 @@ export type DetailLabels = {
 
 export type Keyboard = { inline_keyboard: { text: string; callback_data: string }[][] }
 
+/** The rich (blocks) rendering of a screen; `keyboard` absent = the view's own. */
+export type RichView = { blocks: RichBlock[]; keyboard?: Keyboard }
+/**
+ * One /tasks screen: `text` + `keyboard` are the plain rendering (4096-safe, the fallback and the
+ * pre-rich behavior); `rich` is the same screen as rich-message blocks, which Telegram accepts up to 32768 characters.
+ */
+export type TasksView = { text: string; keyboard?: Keyboard; rich: RichView }
+
 export function overviewView(
   botName: string,
   counts: Record<string, number>,
   labels: TasksLabels
-): { text: string; keyboard?: Keyboard } {
+): TasksView {
   const grouped = groupCounts(counts)
-  const rows = TASK_GROUPS.filter((g) => grouped[g] > 0).map((g) => [
-    { text: `${GROUP_ICON[g]} ${labels.groups[g]} (${grouped[g]})`, callback_data: tasksGroupData(g, 0) }
-  ])
-  if (rows.length === 0) return { text: labels.empty }
-  return { text: labels.title(botName), keyboard: { inline_keyboard: rows } }
+  const shown = TASK_GROUPS.filter((g) => grouped[g] > 0)
+  const rows = shown.map((g) => [{ text: `${GROUP_ICON[g]} ${labels.groups[g]} (${grouped[g]})`, callback_data: tasksGroupData(g, 0) }])
+  if (rows.length === 0) return { text: labels.empty, rich: { blocks: paragraphs(labels.empty) } }
+  const [first, ...rest] = labels.title(botName).split('\n')
+  const blocks: RichBlock[] = [
+    heading(first, 3),
+    ...paragraphs(rest.join('\n')),
+    table(shown.map((g) => [cell(`${GROUP_ICON[g]} ${labels.groups[g]}`), cell(String(grouped[g]))]))
+  ]
+  return { text: labels.title(botName), keyboard: { inline_keyboard: rows }, rich: { blocks } }
 }
 
 export function clip(text: string, max: number): string {
@@ -205,6 +219,9 @@ export function itemsOfGroup(group: TaskGroup, items: BotItem[]): BotItem[] {
 }
 
 const TASK_LINE_CHARS = 300
+// Rich messages hold 32768 characters, so a field is clipped for readability, not to share 4096.
+const RICH_TITLE_CHARS = 300
+const RICH_QUESTION_CHARS = 400
 const BUTTONS_PER_ROW = 5
 
 /**
@@ -218,10 +235,14 @@ export function groupView(
   page: number,
   opts: { redact: (text: string) => string },
   labels: TasksLabels
-): { text: string; keyboard: Keyboard } {
+): TasksView & { keyboard: Keyboard } {
   const back = [{ text: labels.back, callback_data: tasksOverviewData }]
   if (items.length === 0) {
-    return { text: `${GROUP_ICON[group]} ${labels.groups[group]}\n\n${labels.groupEmpty}`, keyboard: { inline_keyboard: [back] } }
+    return {
+      text: `${GROUP_ICON[group]} ${labels.groups[group]}\n\n${labels.groupEmpty}`,
+      keyboard: { inline_keyboard: [back] },
+      rich: { blocks: [heading(`${GROUP_ICON[group]} ${labels.groups[group]}`, 3), paragraph(labels.groupEmpty)] }
+    }
   }
   const pages = Math.ceil(items.length / TASKS_PAGE_SIZE)
   const current = Math.min(Math.max(0, page), pages - 1)
@@ -246,9 +267,18 @@ export function groupView(
   }
   const header = `${GROUP_ICON[group]} ${labels.groups[group]} (${items.length})${pages > 1 ? ` · ${labels.page(current + 1, pages)}` : ''}`
   const text = `${header}\n\n${lines.join('\n')}`
+  // Rich: a table (# | Task [| ❓]); no shared budget, each field has its own clip.
+  const head: RichTableCell[] = [cell('#', true), cell('Task', true), ...(withQuestion ? [cell('❓', true)] : [])]
+  const body = shown.map((item, n) => [
+    cell(String(n + 1)),
+    cell(`#${item.number} ${clip(opts.redact(item.title), RICH_TITLE_CHARS)}`),
+    ...(withQuestion ? [cell(item.question ? clip(opts.redact(item.question), RICH_QUESTION_CHARS) : '—')] : [])
+  ])
+  const keyboard = { inline_keyboard: [...grid, ...(nav.length ? [nav] : []), back] }
   return {
     text: text.length > DETAIL_HARD_LIMIT ? `${text.slice(0, DETAIL_HARD_LIMIT - 1)}…` : text,
-    keyboard: { inline_keyboard: [...grid, ...(nav.length ? [nav] : []), back] }
+    keyboard,
+    rich: { blocks: [heading(header, 3), table([head, ...body])] }
   }
 }
 
@@ -364,6 +394,8 @@ export const DETAIL_WINDOW = 10
 export const DETAIL_BUDGET = 3800
 const DETAIL_HARD_LIMIT = 4000
 const EVENT_TEXT_CHARS = 400
+// Characters of text the rich detail may hold (the doc limit is 32768; the rest is headroom).
+const RICH_BUDGET = 30000
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0')
@@ -380,25 +412,35 @@ function statusLabel(status: string, l: DetailLabels): string {
   return `${icon} ${l.status[n] ?? status.replace(/[_-]+/g, ' ')}`
 }
 
-function eventLine(e: TaskEvent, safe: (text: string, max: number) => string, l: DetailLabels): string {
+/** [time, what]: the plain line is `time what`; the rich table has one column each. */
+function eventParts(e: TaskEvent, safe: (text: string, max: number) => string, l: DetailLabels, max: { text: number; note: number; field: number }): [string, string] {
   const who = e.actor === 'bot' ? l.actorBot : e.actor === 'owner' ? l.actorOwner : l.actorOther
   const time = formatEventTime(e.at)
   const w = e.what
   const st = (s: string) => l.status[normalizeStatus(s) as keyof DetailLabels['status']] ?? s.replace(/[_-]+/g, ' ')
   switch (w.kind) {
     case 'made':
-      return `${time} 🆕 ${l.created}`
+      return [time, `🆕 ${l.created}`]
     case 'linked':
-      return `${time} 🔗 ${w.linkKinds
-        .map((k) => (k === 'dispatch' ? l.linkedWorker : k === 'pr' ? l.linkedPr : l.linkedOther(safe(k, 20))))
-        .join(', ')}`
+      return [
+        time,
+        `🔗 ${w.linkKinds.map((k) => (k === 'dispatch' ? l.linkedWorker : k === 'pr' ? l.linkedPr : l.linkedOther(safe(k, 20)))).join(', ')}`
+      ]
     case 'status':
-      return `${time} 🔄 ${st(w.from)} → ${st(w.to)}${w.note ? ` — ${safe(w.note, 200)}` : ''}`
+      return [time, `🔄 ${st(w.from)} → ${st(w.to)}${w.note ? ` — ${safe(w.note, max.note)}` : ''}`]
     case 'commented':
-      return `${time} 💬 ${who}${w.answered ? ` (${l.answered})` : ''}: ${safe(w.text, EVENT_TEXT_CHARS)}`
+      return [time, `💬 ${who}${w.answered ? ` (${l.answered})` : ''}: ${safe(w.text, max.text)}`]
     case 'edited':
-      return `${time} ✏️ ${w.changes.map((c) => `${l.fields[c.field]}: "${safe(c.from, 60)}" → "${safe(c.to, 60)}"`).join('; ')}`
+      return [time, `✏️ ${w.changes.map((c) => `${l.fields[c.field]}: "${safe(c.from, max.field)}" → "${safe(c.to, max.field)}"`).join('; ')}`]
   }
+}
+
+const PLAIN_EVENT_MAX = { text: EVENT_TEXT_CHARS, note: 200, field: 60 }
+const RICH_EVENT_MAX = { text: 1500, note: 400, field: 200 }
+
+function eventLine(e: TaskEvent, safe: (text: string, max: number) => string, l: DetailLabels): string {
+  const [time, what] = eventParts(e, safe, l, PLAIN_EVENT_MAX)
+  return `${time} ${what}`
 }
 
 function summaryText(d: TaskDetail, safe: (text: string, max: number) => string, l: DetailLabels, compact: boolean): string {
@@ -422,52 +464,68 @@ function summaryText(d: TaskDetail, safe: (text: string, max: number) => string,
   return out.join('\n')
 }
 
-/**
- * The detail of one task, the same for everyone with `tasks`. `anchor` is the newest event of the
- * window (null or unknown = the latest). Events are shown oldest first, newest last. The text
- * stays under Telegram's limit: the oldest events drop out of a window that does not fit, and the
- * `‹ older` / `newer ›` buttons, anchored on event ids, continue exactly where it stopped.
- */
-export function detailView(
-  d: TaskDetail,
-  anchor: string | null,
-  where: { group: TaskGroup; page: number },
-  opts: { redact: (text: string) => string },
-  labels: TasksLabels
-): { text: string; keyboard: Keyboard } {
-  const l = labels.detail
-  // Redact the whole text first, then clip: a clip before redacting could leave a secret's prefix unmasked.
-  const safe = (text: string, max: number) => clip(opts.redact(text), max)
-  let summary = summaryText(d, safe, l, false)
-  if (summary.length > 2800) summary = summaryText(d, safe, l, true)
-  const lines = d.events.map((e) => eventLine(e, safe, l))
+/** The summary as blocks. Every user-controlled string is a plain-string leaf. */
+function summaryBlocks(d: TaskDetail, safe: (text: string, max: number) => string, l: DetailLabels): RichBlock[] {
+  const out: RichBlock[] = [heading(`#${d.number} ${safe(d.title, 300)}`, 3), paragraph(statusLabel(d.status, l))]
+  if (d.doneMeans) out.push(paragraph(`🎯 ${safe(d.doneMeans, 600)}`))
+  if (d.wait) out.push(paragraph(`⏳ ${safe(d.wait, 600)}`))
+  if (d.closeNote) out.push(paragraph(`📝 ${safe(d.closeNote, 600)}`))
+  if (d.description) out.push(paragraph(`📄 ${safe(d.description, 1500)}`))
+  for (const link of d.links.slice(0, 5)) {
+    out.push(paragraph(`🔗 ${safe(link.title, 120)}${link.state ? ` — ${safe(link.state, 20)}` : ''}${link.agent ? ` (${safe(link.agent, 20)})` : ''}`))
+  }
+  if (d.question) {
+    const inner: RichBlock[] = []
+    if (d.question.text) inner.push(paragraph(`❓ ${safe(d.question.text, 1000)}`))
+    if (d.question.decisions.length === 0 && normalizeStatus(d.status) === 'needs_you') inner.push(paragraph(l.freeTextHint))
+    for (const dec of d.question.decisions.slice(0, MAX_DECISIONS)) {
+      if (dec.question) inner.push(paragraph(safe(dec.question, 300)))
+      const options = dec.replies.slice(0, MAX_OPTIONS).map((r) => `${safe(r.label, 100)}${r.recommended ? ' ⭐' : ''}`)
+      if (options.length) inner.push(bulletList(options))
+    }
+    if (inner.length) out.push(quote(inner))
+  }
+  return out
+}
+
+/** The first event of the window ending at `end`: at most DETAIL_WINDOW, and short enough for `room`. */
+function windowStart(lengths: number[], end: number, room: number): number {
+  let lo = Math.max(0, end - DETAIL_WINDOW + 1)
+  let size = 0
+  for (let i = lo; i <= end; i++) size += lengths[i] + 1
+  while (lo < end && size > room) size -= lengths[lo++] + 1
+  return lo
+}
+
+/** The window shown (`lo`..`a`) for an anchor (null or unknown = the latest event). */
+function pickWindow(lengths: number[], anchor: string | null, d: TaskDetail, room: number): { lo: number; a: number } {
   const n = d.events.length
   const found = anchor ? d.events.findIndex((e) => e.id === anchor) : -1
   const a = found >= 0 ? found : n - 1
-  const room = DETAIL_BUDGET - summary.length - 60 // the activity header
-  // First event of the window ending at `end`: at most 10, and short enough for the room left.
-  const startFor = (end: number): number => {
-    let lo = Math.max(0, end - DETAIL_WINDOW + 1)
-    let size = 0
-    for (let i = lo; i <= end; i++) size += lines[i].length + 1
-    while (lo < end && size > room) size -= lines[lo++].length + 1
-    return lo
-  }
-  const back = { text: labels.back, callback_data: tasksGroupData(where.group, where.page) }
-  const body: string[] = [summary, '']
+  return { lo: n === 0 ? 0 : windowStart(lengths, a, room), a }
+}
+
+/** Buttons under the detail: answer options, `‹ older` / `newer ›`, Refresh and Back. */
+function detailKeyboard(
+  d: TaskDetail,
+  where: { group: TaskGroup; page: number },
+  lengths: number[],
+  win: { lo: number; a: number },
+  room: number,
+  opts: { redact: (text: string) => string },
+  labels: TasksLabels
+): Keyboard {
+  const l = labels.detail
+  const n = d.events.length
+  const { lo, a } = win
   const rows: Keyboard['inline_keyboard'] = []
-  if (n === 0) {
-    body.push(l.noActivity)
-  } else {
-    const lo = startFor(a)
-    body.push(l.activity(lo + 1, a + 1, n))
-    for (let i = lo; i <= a; i++) body.push(i === a && lines[i].length > Math.max(room, 200) ? clip(lines[i], Math.max(room, 200)) : lines[i])
+  if (n > 0) {
     const nav: Keyboard['inline_keyboard'][number] = []
     if (lo > 0) nav.push({ text: l.older, callback_data: tasksDetailData(d.number, where.group, where.page, d.events[lo - 1].id) })
     if (a < n - 1) {
       // The newest anchor whose window still starts at or before the event after this one: no gap.
       let next = Math.min(n - 1, a + DETAIL_WINDOW)
-      while (next > a + 1 && startFor(next) > a + 1) next--
+      while (next > a + 1 && windowStart(lengths, next, room) > a + 1) next--
       nav.push({ text: l.newer, callback_data: tasksDetailData(d.number, where.group, where.page, next === n - 1 ? null : d.events[next].id) })
     }
     if (nav.length) rows.push(nav)
@@ -484,16 +542,74 @@ export function detailView(
   }
   rows.unshift(...answerRows)
   const refreshAnchor = n > 0 && a < n - 1 ? d.events[a].id : null
-  rows.push([{ text: l.refresh, callback_data: tasksDetailData(d.number, where.group, where.page, refreshAnchor) }, back])
+  rows.push([
+    { text: l.refresh, callback_data: tasksDetailData(d.number, where.group, where.page, refreshAnchor) },
+    { text: labels.back, callback_data: tasksGroupData(where.group, where.page) }
+  ])
+  return { inline_keyboard: rows }
+}
+
+/**
+ * The detail of one task, the same for everyone with `tasks`. `anchor` is the newest event of the
+ * window (null or unknown = the latest). Events are shown oldest first, newest last. The plain text
+ * stays under Telegram's 4096: the oldest events drop out of a window that does not fit, and the
+ * `‹ older` / `newer ›` buttons, anchored on event ids, continue exactly where it stopped. The rich
+ * rendering has 32768 characters, so its window is always the latest 10 events (a guard drops the
+ * oldest if they ever exceed RICH_BUDGET).
+ */
+export function detailView(
+  d: TaskDetail,
+  anchor: string | null,
+  where: { group: TaskGroup; page: number },
+  opts: { redact: (text: string) => string },
+  labels: TasksLabels
+): TasksView & { keyboard: Keyboard } {
+  const l = labels.detail
+  // Redact the whole text first, then clip: a clip before redacting could leave a secret's prefix unmasked.
+  const safe = (text: string, max: number) => clip(opts.redact(text), max)
+  const n = d.events.length
+
+  // Plain
+  let summary = summaryText(d, safe, l, false)
+  if (summary.length > 2800) summary = summaryText(d, safe, l, true)
+  const lines = d.events.map((e) => eventLine(e, safe, l))
+  const lengths = lines.map((x) => x.length)
+  const room = DETAIL_BUDGET - summary.length - 60 // the activity header
+  const win = pickWindow(lengths, anchor, d, room)
+  const body: string[] = [summary, '']
+  if (n === 0) {
+    body.push(l.noActivity)
+  } else {
+    body.push(l.activity(win.lo + 1, win.a + 1, n))
+    for (let i = win.lo; i <= win.a; i++) body.push(i === win.a && lines[i].length > Math.max(room, 200) ? clip(lines[i], Math.max(room, 200)) : lines[i])
+  }
+  const keyboard = detailKeyboard(d, where, lengths, win, room, opts, labels)
   let text = opts.redact(body.join('\n'))
   if (text.length > DETAIL_HARD_LIMIT) text = `${text.slice(0, DETAIL_HARD_LIMIT - 1)}…`
-  return { text, keyboard: { inline_keyboard: rows } }
+
+  // Rich
+  const summaryRich = summaryBlocks(d, safe, l)
+  const parts = d.events.map((e) => eventParts(e, safe, l, RICH_EVENT_MAX))
+  const richLengths = parts.map(([t, w]) => t.length + w.length + 1)
+  const richRoom = RICH_BUDGET - richChars(summaryRich) - 200
+  const richWin = pickWindow(richLengths, anchor, d, richRoom)
+  const blocks: RichBlock[] = [...summaryRich]
+  if (n === 0) {
+    blocks.push(paragraph(l.noActivity))
+  } else {
+    blocks.push(heading(l.activity(richWin.lo + 1, richWin.a + 1, n), 5))
+    blocks.push(table(parts.slice(richWin.lo, richWin.a + 1).map(([time, what]) => [cell(time), cell(what)])))
+  }
+  const richKeyboard = detailKeyboard(d, where, richLengths, richWin, richRoom, opts, labels)
+
+  return { text, keyboard, rich: { blocks, keyboard: richKeyboard } }
 }
 
 /** Shown when the task is gone, or belongs to another bot. */
-export function goneView(where: { group: TaskGroup; page: number }, labels: TasksLabels): { text: string; keyboard: Keyboard } {
+export function goneView(where: { group: TaskGroup; page: number }, labels: TasksLabels): TasksView & { keyboard: Keyboard } {
   return {
     text: labels.detail.gone,
+    rich: { blocks: paragraphs(labels.detail.gone) },
     keyboard: { inline_keyboard: [[{ text: labels.back, callback_data: tasksGroupData(where.group, where.page) }]] }
   }
 }
@@ -534,11 +650,12 @@ export function confirmView(
   target: AnswerTarget,
   opts: { redact: (text: string) => string },
   labels: TasksLabels
-): { text: string; keyboard: Keyboard } {
+): TasksView & { keyboard: Keyboard } {
   const l = labels.detail
   const text = opts.redact(l.confirmAnswer(clip(option, 100), detail.number, clip(opts.redact(detail.title), 120)))
   return {
     text,
+    rich: { blocks: paragraphs(text) },
     keyboard: {
       inline_keyboard: [
         [
@@ -551,9 +668,11 @@ export function confirmView(
 }
 
 /** Shown right after the answer was handed to the bot; one button back to the detail. */
-export function sentView(option: string, target: AnswerTarget, opts: { redact: (text: string) => string }, labels: TasksLabels): { text: string; keyboard: Keyboard } {
+export function sentView(option: string, target: AnswerTarget, opts: { redact: (text: string) => string }, labels: TasksLabels): TasksView & { keyboard: Keyboard } {
+  const text = opts.redact(labels.detail.sentAnswer(clip(option, 100)))
   return {
-    text: opts.redact(labels.detail.sentAnswer(clip(option, 100))),
+    text,
+    rich: { blocks: paragraphs(text) },
     keyboard: { inline_keyboard: [[{ text: labels.detail.refresh, callback_data: tasksDetailData(target.number, target.group, target.page, null) }]] }
   }
 }

@@ -7,6 +7,7 @@ import type { JsonValue } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { t } from './i18n'
 import { parseTaskDetail } from './tasks-format'
+import type { InputRichMessage } from './rich-message'
 import {
   computeTailHashes,
   DispatchTimeoutError,
@@ -86,6 +87,14 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
   const leftChats: (number | string)[] = []
   const editedMessages: { chatId: number | string; messageId: number; text: string; replyMarkup?: TelegramInlineKeyboardMarkup }[] = []
   const deletedMessages: { chatId: number | string; messageId: number }[] = []
+  // Rich messages: refused with 404 (a server without sendRichMessage) unless a test sets accept, so the
+  // other tests keep exercising the plain path; the calls are recorded either way.
+  const rich = {
+    accept: false,
+    sent: [] as { chatId: number | string; message: InputRichMessage; replyToMessageId?: number; replyMarkup?: TelegramInlineKeyboardMarkup }[],
+    edited: [] as { chatId: number | string; messageId: number; message: InputRichMessage; replyMarkup?: TelegramInlineKeyboardMarkup }[],
+    attempts: 0
+  }
   // Every getChat id, in order.
   const chatLookups: (number | string)[] = []
   const memberLookups: { chatId: number | string; userId: number }[] = []
@@ -142,6 +151,18 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
         date: Math.floor(Date.now() / 1000),
         text: params.text
       }
+    },
+    async sendRichMessage(_token, params) {
+      rich.attempts++
+      if (!rich.accept) throw new TelegramApiError('Not Found', 404)
+      rich.sent.push({ chatId: params.chatId, message: params.richMessage, replyToMessageId: params.replyToMessageId, replyMarkup: params.replyMarkup })
+      return { message_id: 700 + rich.sent.length, chat: { id: Number(params.chatId), type: 'private' }, date: Math.floor(Date.now() / 1000) }
+    },
+    async editRichMessage(_token, params) {
+      rich.attempts++
+      if (!rich.accept) throw new TelegramApiError('Not Found', 404)
+      rich.edited.push({ chatId: params.chatId, messageId: params.messageId, message: params.richMessage, replyMarkup: params.replyMarkup })
+      return { message_id: params.messageId, chat: { id: Number(params.chatId), type: 'private' }, date: Math.floor(Date.now() / 1000) }
     },
     async answerCallbackQuery(_token, params) {
       answeredCallbacks.push({
@@ -362,6 +383,7 @@ function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; or
     leftChats,
     editedMessages,
     deletedMessages,
+    rich,
     chatLookups,
     memberLookups
   }
@@ -5015,14 +5037,16 @@ async function withRoles(
   config: Record<string, JsonValue>,
   run: (controller: BridgeRuntime, deps: ReturnType<typeof makeMockDeps>, manager: BridgeManager) => Promise<void>,
   orcaCli: Partial<OrcaCliRunner> = {},
-  telegram: Partial<TelegramClient> = {}
+  telegram: Partial<TelegramClient> = {},
+  extraDeps: Partial<BridgeDeps> = {}
 ): Promise<void> {
   const host = bridgesHost([{ id: 'b-roles001', token: '123456:TEST_TOKEN', config: { roles: asJson(defaultRoles()), ...config } }])
   const deps = makeMockDeps({ orcaCli, telegram })
   const { manager, controller, worker } = await mountController(host, {
     telegram: deps.telegram,
     orcaCli: deps.orcaCli,
-    pollIntervalMs: 1
+    pollIntervalMs: 1,
+    ...extraDeps
   })
   try {
     await controller.testConnection()
@@ -7017,7 +7041,8 @@ test('"message is not modified" on a /tasks edit counts as success; a real edit 
     },
     {},
     {
-      async editMessageText() {
+      // The rich edit is tried first; these errors are not about rich, so they are not retried as plain.
+      async editRichMessage() {
         throw new TelegramApiError(failWith, 400)
       }
     }
@@ -7242,5 +7267,106 @@ test('answering: the relayed message carries no reply context, even when /tasks 
     assert.equal(deps.sentToBots.length, 1)
     assert.ok(!deps.sentToBots[0].body.includes('QUOTED REPLIED TEXT') && !deps.sentToBots[0].body.includes('[quote'), deps.sentToBots[0].body)
     assert.ok(deps.sentToBots[0].body.endsWith('Task 7): Yes, merge. Please record it on the item.'))
+  })
+})
+
+// ---- /tasks as rich messages (SPEC-rich-message.md) ----
+
+const richBlocksText = (blocks: unknown): string => JSON.stringify(blocks)
+
+test('rich /tasks: the overview goes out as blocks with the same keyboard, skip_entity_detection and a reply; buttons edit with rich_message', async () => {
+  await withRoles({ allowedUserIds: '43', roleAssignments: { '43': 'member' } }, async (controller, deps) => {
+    deps.rich.accept = true
+    deps.taskItems.push(
+      { number: 1, title: 'Decide *pricing* @everyone [x](tg://user?id=1) <tg-button type="callback_data" data="r:1">go</tg-button>', status: 'needs_you', question: 'Which tier?' },
+      { number: 2, title: 'Build it', status: 'in_progress' }
+    )
+    await within(controller.handleIncomingUpdate(textUpdate(1, 43, '/tasks')), '/tasks')
+    assert.equal(deps.sentMessages.length, 0, 'no plain message when rich is accepted')
+    const sent = deps.rich.sent[0]
+    assert.equal(sent.replyToMessageId, 101) // the /tasks message
+    assert.equal(sent.message.skip_entity_detection, true)
+    assert.deepEqual(sent.replyMarkup?.inline_keyboard.map((r) => r[0].callback_data), ['t:s:needs_you:0', 't:s:in_progress:0'])
+    assert.equal(sent.message.blocks[0].type, 'heading')
+
+    await within(controller.handleIncomingUpdate(buttonUpdate(2, 43, 43, 't:s:needs_you:0')), 'group')
+    assert.equal(deps.editedMessages.length, 0)
+    const edit = deps.rich.edited.at(-1)!
+    assert.equal(edit.messageId, 901)
+    assert.deepEqual(edit.replyMarkup?.inline_keyboard.flat().map((b) => b.callback_data), ['t:i:1:needs_you:0', 't:l'])
+    const table = edit.message.blocks.find((b) => b.type === 'table')
+    assert.ok(table && table.type === 'table')
+    // the hostile title is one plain-string cell: no typed block, no url/callback field anywhere
+    assert.ok(richBlocksText(edit.message.blocks).includes('Decide *pricing* @everyone [x](tg://user?id=1) <tg-button'))
+    assert.ok(!/"(url|callback_data|href)"/.test(richBlocksText(edit.message.blocks)))
+    assert.equal(table.cells[0].length, 3) // # | Task | ❓
+  })
+})
+
+test('rich /tasks: Telegram without sendRichMessage gets plain messages, one warn, and rich is not tried again', async () => {
+  await withRoles({ allowedUserIds: '43', roleAssignments: { '43': 'member' } }, async (controller, deps, manager) => {
+    deps.taskItems.push({ number: 1, title: 'One', status: 'planned' })
+    await within(controller.handleIncomingUpdate(textUpdate(1, 43, '/tasks')), '/tasks')
+    await within(controller.handleIncomingUpdate(buttonUpdate(2, 43, 43, 't:s:planned:0')), 'group')
+    await within(controller.handleIncomingUpdate(buttonUpdate(3, 43, 43, 't:l')), 'back')
+    assert.equal(deps.rich.attempts, 1, 'unsupported is remembered')
+    assert.match(deps.sentMessages[0].text, /Pick a category|Tasks/)
+    assert.ok(deps.sentMessages[0].replyMarkup)
+    assert.match(deps.editedMessages[0].text, /#1 One/)
+    const warns = manager.getState().logs.filter((e) => e.level === 'warn' && /does not support sendRichMessage/.test(e.message))
+    assert.equal(warns.length, 1)
+  })
+})
+
+test('rich /tasks: richMessages=false never calls the rich methods', async () => {
+  await withRoles(
+    { allowedUserIds: '43', roleAssignments: { '43': 'member' } },
+    async (controller, deps) => {
+      deps.rich.accept = true
+      deps.taskItems.push({ number: 1, title: 'One', status: 'planned' })
+      await within(controller.handleIncomingUpdate(textUpdate(1, 43, '/tasks')), '/tasks')
+      await within(controller.handleIncomingUpdate(buttonUpdate(2, 43, 43, 't:l')), 'back')
+      assert.equal(deps.rich.attempts, 0)
+      assert.equal(deps.sentMessages.length, 1)
+      assert.equal(deps.editedMessages.length, 1)
+    },
+    {},
+    {},
+    { richMessages: false }
+  )
+})
+
+test('rich /tasks: a rich edit refused for its content falls back to plain for that edit only', async () => {
+  await withRoles({ allowedUserIds: '43', roleAssignments: { '43': 'member' } }, async (controller, deps, manager) => {
+    deps.rich.accept = true
+    deps.taskItems.push({ number: 1, title: 'One', status: 'planned' })
+    let first = true
+    const baseEdit = deps.telegram.editRichMessage
+    deps.telegram.editRichMessage = async (token, params, options) => {
+      if (first) {
+        first = false
+        throw new TelegramApiError("Bad Request: can't parse rich message", 400)
+      }
+      return baseEdit(token, params, options)
+    }
+    await within(controller.handleIncomingUpdate(buttonUpdate(1, 43, 43, 't:l')), 'first')
+    await within(controller.handleIncomingUpdate(buttonUpdate(2, 43, 43, 't:l')), 'second')
+    assert.equal(deps.editedMessages.length, 1)
+    assert.equal(deps.rich.edited.length, 1)
+    assert.equal(manager.getState().logs.filter((e) => e.level === 'warn' && /rejected a rich message/.test(e.message)).length, 1)
+  })
+})
+
+test('rich /tasks: "message is not modified" on a rich edit is success: no plain resend, no warn, no error toast', async () => {
+  await withRoles({ allowedUserIds: '43', roleAssignments: { '43': 'member' } }, async (controller, deps, manager) => {
+    deps.rich.accept = true
+    deps.taskItems.push({ number: 1, title: 'One', status: 'planned' })
+    deps.telegram.editRichMessage = async () => {
+      throw new TelegramApiError('Bad Request: message is not modified: specified new message content and reply markup are exactly the same', 400)
+    }
+    await within(controller.handleIncomingUpdate(buttonUpdate(1, 43, 43, 't:l')), 'not modified')
+    assert.equal(deps.editedMessages.length, 0, 'not resent as plain text')
+    assert.equal(deps.answeredCallbacks.at(-1)?.text, undefined)
+    assert.ok(!manager.getState().logs.some((e) => e.level === 'warn' || e.level === 'error'))
   })
 })

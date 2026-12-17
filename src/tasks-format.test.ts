@@ -122,7 +122,7 @@ test('overview: one button per non-empty category with its count; nothing at all
       ['❔ Other (2)', 't:s:other:0']
     ]
   )
-  assert.deepEqual(overviewView('Bot', {}, labels), { text: 'No tasks' })
+  assert.deepEqual(overviewView('Bot', {}, labels), { text: 'No tasks', rich: { blocks: [{ type: 'paragraph', text: 'No tasks' }] } })
 })
 
 test('the parser reads the real question object (gist, else text) and still accepts a string', () => {
@@ -370,7 +370,11 @@ test('a secret that a clip would cut in two is still masked; no events and the g
   const none = detailView(detailOf([], { status: 'planned' }).detail, null, { group: 'planned', page: 0 }, { redact }, labels)
   assert.ok(none.text.includes('No activity'))
   assert.deepEqual(none.keyboard.inline_keyboard, [[{ text: '🔄 Refresh', callback_data: 't:i:27:planned:0' }, { text: 'Back', callback_data: 't:s:planned:0' }]])
-  assert.deepEqual(goneView({ group: 'closed', page: 3 }, labels), { text: 'Gone', keyboard: { inline_keyboard: [[{ text: 'Back', callback_data: 't:s:closed:3' }]] } })
+  assert.deepEqual(goneView({ group: 'closed', page: 3 }, labels), {
+    text: 'Gone',
+    rich: { blocks: [{ type: 'paragraph', text: 'Gone' }] },
+    keyboard: { inline_keyboard: [[{ text: 'Back', callback_data: 't:s:closed:3' }]] }
+  })
 })
 
 test('group view stays within Telegram\'s 4096 chars with five 300+ char titles and long questions', () => {
@@ -464,4 +468,76 @@ test('confirmation view names the option, item and title and has Confirm and Can
   const sent = sentView('Yes', t, { redact }, labels)
   assert.equal(sent.text, 'Sent: Yes')
   assert.deepEqual(sent.keyboard.inline_keyboard[0][0].callback_data, 't:i:27:closed:1')
+})
+
+// ---- rich (blocks) rendering ----
+
+import type { RichBlock } from './rich-message'
+import { fitsRichLimits } from './rich-message'
+
+const hostile = 'x *b* _i_ ||s|| ==m== `c` [l](tg://user?id=1) ![](http://e/x.png) <tg-button type="callback_data" data="r:1">go</tg-button> @all /cmd #tag https://e.example'
+
+// Every user-controlled string may appear only as a plain string leaf, never as a typed text object or a URL field.
+function assertOnlyPlainLeaves(blocks: RichBlock[]): void {
+  const json = JSON.stringify(blocks)
+  assert.ok(!/"(url|href|callback_data|data|user_id)"/.test(json))
+  assert.ok(!/"type":"(bold|italic|code|url|mention|buttons|text_mention)"/.test(json))
+}
+
+test('rich: a hostile title, question, comment and option stay plain strings in every view', () => {
+  const item: BotItem = { number: 5, title: hostile, status: 'needs_you', question: hostile }
+  const g = groupView('needs_you', [item], 0, { redact }, labels)
+  assertOnlyPlainLeaves(g.rich.blocks)
+  assert.ok(JSON.stringify(g.rich.blocks).includes('[l](tg://user?id=1)'))
+  const { detail } = detailOf(
+    [ev(1, 'commented', { text: hostile }), ev(2, 'status', { from: 'planned', to: 'waiting', note: hostile }), ev(3, 'edited', { fields: { title: { from: hostile, to: hostile } } })],
+    { title: hostile, description: hostile, doneMeans: hostile, status: 'needs_you', question: { eventId: 'e1', gist: hostile, decisions: [{ question: hostile, replies: [{ label: hostile, recommended: true }] }] } }
+  )
+  const d = detailView(detail, null, { group: 'needs_you', page: 0 }, { redact }, labels)
+  assertOnlyPlainLeaves(d.rich.blocks)
+  assert.ok(fitsRichLimits(d.rich.blocks))
+})
+
+test('rich: redaction happens before the clip in blocks too', () => {
+  const cutRedact = (t: string) => t.replace(/TOKEN\w*/g, '***')
+  const { detail } = detailOf([ev(1, 'commented', { text: `${'a'.repeat(1490)} TOKENABCDEFGH tail` })])
+  const v = detailView(detail, null, { group: 'planned', page: 0 }, { redact: cutRedact }, labels)
+  assert.ok(!JSON.stringify(v.rich.blocks).includes('TOKEN'))
+})
+
+test('rich: overview, group, detail, confirm, sent and gone all carry blocks; text and keyboard are the plain ones', () => {
+  const o = overviewView('Bot', { needs_you: 2, in_progress: 1 }, labels)
+  assert.deepEqual(o.rich.blocks[0], { type: 'heading', text: 'Tasks Bot', size: 3 })
+  assert.equal(o.rich.blocks[1].type, 'table')
+  const items: BotItem[] = Array.from({ length: 7 }, (_, i) => ({ number: i + 1, title: `T${i}`, status: 'planned' }))
+  const g = groupView('planned', items, 0, { redact }, labels)
+  const table = g.rich.blocks.find((b) => b.type === 'table')
+  assert.ok(table && table.type === 'table')
+  assert.equal(table.cells.length, 6) // header + 5 tasks
+  assert.deepEqual(table.cells[0].map((c) => c.text), ['#', 'Task'])
+  assert.deepEqual(table.cells[1].map((c) => c.text), ['1', '#1 T0'])
+  assert.ok(g.text.includes('1. #1 T0'))
+  const q = groupView('needs_you', [{ number: 9, title: 'Q', status: 'needs_you', question: 'Why?' }], 0, { redact }, labels)
+  const qt = q.rich.blocks.find((b) => b.type === 'table')
+  assert.ok(qt && qt.type === 'table')
+  assert.deepEqual(qt.cells[1].map((c) => c.text), ['1', '#9 Q', 'Why?'])
+  assert.equal(groupView('planned', [], 0, { redact }, labels).rich.blocks.length, 2)
+})
+
+test('rich detail: not shrunk to 4096 (1500-char comments, a 10-event window), and the plain text still is', () => {
+  const long = 'w'.repeat(1400)
+  const events = Array.from({ length: 12 }, (_, i) => ev(i + 1, 'commented', { text: `${i}${long}` }))
+  const { detail } = detailOf(events)
+  const v = detailView(detail, null, { group: 'planned', page: 0 }, { redact }, labels)
+  const tbl = v.rich.blocks.find((b) => b.type === 'table')
+  assert.ok(tbl && tbl.type === 'table')
+  assert.equal(tbl.cells.length, 10)
+  assert.ok(JSON.stringify(v.rich.blocks).length > 14000)
+  assert.ok(fitsRichLimits(v.rich.blocks))
+  assert.ok(v.text.length <= 4000)
+  // the rich keyboard anchors on the same ids: older reaches event 2 (window 3..12)
+  const older = v.rich.keyboard!.inline_keyboard.flat().find((b) => b.text === '‹ older')!
+  assert.equal(older.callback_data, 't:e:27:planned:0:e2')
+  // and the plain keyboard (shorter window) differs
+  assert.notEqual(v.keyboard.inline_keyboard.flat().find((b) => b.text === '‹ older')!.callback_data, older.callback_data)
 })
