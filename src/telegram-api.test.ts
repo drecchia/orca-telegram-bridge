@@ -3,7 +3,7 @@ import https from 'node:https'
 import net from 'node:net'
 import { test } from 'node:test'
 import { assert } from 'orca/testing'
-import { createTelegramClient, splitTelegramMessage, TelegramApiError } from './telegram-api'
+import { classifyRichError, createRichSender, createTelegramClient, splitTelegramMessage, TelegramApiError, type RichFallbackEvent } from './telegram-api'
 
 // Self-signed test-only certificate for api.telegram.org; trusted only via NODE_TLS_REJECT_UNAUTHORIZED below.
 const TEST_KEY = `-----BEGIN PRIVATE KEY-----
@@ -326,4 +326,114 @@ test('sendPhoto uploads with the given content type and sends a URL string as JS
   assert.deepEqual(JSON.parse(photoByUrl.body), { chat_id: 5, photo: 'https://example.com/logo.png', caption: 'Logo' })
   assert.match(documentByUrl.path, /\/sendDocument$/)
   assert.deepEqual(JSON.parse(documentByUrl.body), { chat_id: 5, document: 'https://example.com/q3.xlsx' })
+})
+
+const RICH = { blocks: [{ type: 'paragraph' as const, text: 'hi' }], skip_entity_detection: true }
+
+test('sendRichMessage and editRichMessage post rich_message (no text) with reply_markup and reply_parameters', { timeout: 5000 }, async () => {
+  const requests: FakeRequest[] = []
+  await withFakeTelegram(
+    (req, res) => {
+      requests.push(req)
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ ok: true, result: { message_id: 9, date: 1, chat: { id: 5, type: 'private' } } }))
+    },
+    async (proxyUrl) => {
+      const markup = { inline_keyboard: [[{ text: 'a', callback_data: 't:l' }]] }
+      await client.sendRichMessage(TOKEN, { chatId: 5, richMessage: RICH, replyToMessageId: 3, replyMarkup: markup }, { proxyUrl })
+      await client.editRichMessage(TOKEN, { chatId: 5, messageId: 9, richMessage: RICH, replyMarkup: markup }, { proxyUrl })
+    }
+  )
+  assert.ok(requests[0].path.endsWith('/sendRichMessage'))
+  assert.deepEqual(JSON.parse(requests[0].body), {
+    chat_id: 5,
+    rich_message: RICH,
+    reply_parameters: { message_id: 3, allow_sending_without_reply: true },
+    reply_markup: { inline_keyboard: [[{ text: 'a', callback_data: 't:l' }]] }
+  })
+  assert.ok(requests[1].path.endsWith('/editMessageText'))
+  const edit = JSON.parse(requests[1].body)
+  assert.deepEqual(Object.keys(edit).sort(), ['chat_id', 'message_id', 'reply_markup', 'rich_message'])
+})
+
+test('classifyRichError: unsupported, invalid, and what is not about rich', () => {
+  const e = (msg: string, code: number) => new TelegramApiError(msg, code)
+  assert.equal(classifyRichError(e('Not Found', 404)), 'unsupported')
+  assert.equal(classifyRichError(e('Bad Request: method not found', 400)), 'unsupported')
+  assert.equal(classifyRichError(e("Bad Request: can't parse rich message: unsupported block", 400)), 'invalid')
+  assert.equal(classifyRichError(e('Bad Request: RICH_MESSAGE_TOO_LONG', 400)), 'invalid')
+  for (const [msg, code] of [
+    ['Bad Request: message is not modified: specified new message content', 400],
+    ['Bad Request: message to edit not found', 400],
+    ['Bad Request: chat not found', 400],
+    ['Forbidden: bot was blocked by the user', 403],
+    ['Too Many Requests', 429],
+    ['Bad Gateway', 502],
+    ['socket hang up', 0]
+  ] as const) {
+    assert.equal(classifyRichError(e(msg, code)), null, msg)
+  }
+  assert.equal(classifyRichError(new Error('x')), null)
+})
+
+function fakeRichClient(failure?: () => unknown) {
+  const calls: string[] = []
+  const client = {
+    async sendRichMessage() {
+      calls.push('sendRich')
+      const err = failure?.()
+      if (err) throw err
+      return { message_id: 1, date: 1, chat: { id: 5, type: 'private' as const } }
+    },
+    async editRichMessage() {
+      calls.push('editRich')
+      const err = failure?.()
+      if (err) throw err
+      return { message_id: 1, date: 1, chat: { id: 5, type: 'private' as const } }
+    },
+    async sendMessage(_t: string, p: { text: string; parseMode?: string; replyToMessageId?: number }) {
+      calls.push(`send:${p.text}:${p.parseMode ?? ''}:${p.replyToMessageId ?? ''}`)
+      return { message_id: 2, date: 1, chat: { id: 5, type: 'private' as const } }
+    },
+    async editMessageText(_t: string, p: { text: string }) {
+      calls.push(`edit:${p.text}`)
+      return { message_id: 2, date: 1, chat: { id: 5, type: 'private' as const } }
+    }
+  }
+  return { client, calls }
+}
+const fallback = { text: 'plain', parseMode: 'HTML' as const, replyMarkup: { inline_keyboard: [] } }
+
+test('createRichSender: rich first; a 404 falls back to plain, is warned once, and is not tried again', async () => {
+  const { client, calls } = fakeRichClient(() => new TelegramApiError('Not Found', 404))
+  const events: RichFallbackEvent[] = []
+  const rich = createRichSender(client as never, (e) => void events.push(e))
+  await rich.sendRich(TOKEN, { chatId: 5, rich: RICH, replyToMessageId: 7, fallback })
+  await rich.sendRich(TOKEN, { chatId: 5, rich: RICH, fallback })
+  await rich.editRich(TOKEN, { chatId: 5, messageId: 1, rich: RICH, fallback })
+  // one rich attempt only (sticky), then plain for all three
+  assert.deepEqual(calls, ['sendRich', 'send:plain:HTML:7', 'send:plain:HTML:', 'edit:plain'])
+  assert.deepEqual(events.map((e) => [e.kind, e.method, e.first]), [['unsupported', 'sendRichMessage', true]])
+})
+
+test('createRichSender: an invalid-content error falls back for that call only; the next call tries rich again', async () => {
+  let fail = true
+  const { client, calls } = fakeRichClient(() => (fail ? new TelegramApiError("Bad Request: can't parse rich message", 400) : undefined))
+  const events: RichFallbackEvent[] = []
+  const rich = createRichSender(client as never, (e) => void events.push(e))
+  await rich.editRich(TOKEN, { chatId: 5, messageId: 1, rich: RICH, fallback })
+  await rich.editRich(TOKEN, { chatId: 5, messageId: 1, rich: RICH, fallback })
+  fail = false
+  await rich.sendRich(TOKEN, { chatId: 5, rich: RICH, fallback })
+  assert.deepEqual(calls, ['editRich', 'edit:plain', 'editRich', 'edit:plain', 'sendRich'])
+  assert.deepEqual(events.map((e) => [e.kind, e.first]), [['invalid', true], ['invalid', false]])
+})
+
+test('createRichSender: errors that are not about rich are rethrown, with no plain resend', async () => {
+  for (const [msg, code] of [['Bad Request: message is not modified', 400], ['Too Many Requests', 429], ['Bad Gateway', 502]] as const) {
+    const { client, calls } = fakeRichClient(() => new TelegramApiError(msg, code))
+    const rich = createRichSender(client as never, () => assert.fail('no fallback expected'))
+    await assert.rejects(rich.editRich(TOKEN, { chatId: 5, messageId: 1, rich: RICH, fallback }), (e) => e instanceof TelegramApiError && e.message === msg)
+    assert.deepEqual(calls, ['editRich'])
+  }
 })

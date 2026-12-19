@@ -3,6 +3,7 @@ import https from 'node:https'
 import type { Duplex } from 'node:stream'
 import tls from 'node:tls'
 import { URL } from 'node:url'
+import type { InputRichMessage } from './rich-message'
 
 export type TelegramUser = {
   id: number
@@ -226,6 +227,17 @@ export interface TelegramClient {
     },
     options?: TelegramRequestOptions
   ): Promise<TelegramMessage>
+  // A rich message (Bot API 10.3+). Rejected by servers that do not know the method: see createRichSender.
+  sendRichMessage(
+    token: string,
+    params: {
+      chatId: number | string
+      richMessage: InputRichMessage
+      replyToMessageId?: number
+      replyMarkup?: TelegramInlineKeyboardMarkup
+    },
+    options?: TelegramRequestOptions
+  ): Promise<TelegramMessage>
   answerCallbackQuery(
     token: string,
     params: {
@@ -287,10 +299,16 @@ export interface TelegramClient {
     userId: number,
     options?: TelegramRequestOptions
   ): Promise<TelegramChatMember>
-  // Replaces the text of a message the bot sent; its buttons are dropped.
+  // Replaces the text of a message the bot sent; its buttons are dropped unless `replyMarkup` is given.
   editMessageText(
     token: string,
-    params: { chatId: number | string; messageId: number; text: string },
+    params: { chatId: number | string; messageId: number; text: string; replyMarkup?: TelegramInlineKeyboardMarkup },
+    options?: TelegramRequestOptions
+  ): Promise<TelegramMessage>
+  // `editMessageText` with `rich_message` in place of `text`.
+  editRichMessage(
+    token: string,
+    params: { chatId: number | string; messageId: number; richMessage: InputRichMessage; replyMarkup?: TelegramInlineKeyboardMarkup },
     options?: TelegramRequestOptions
   ): Promise<TelegramMessage>
   deleteMessage(
@@ -841,6 +859,17 @@ export function createTelegramClient(): TelegramClient {
         options?.signal
       )
     },
+    sendRichMessage(token, params, options) {
+      const body: Record<string, unknown> = { chat_id: params.chatId, rich_message: params.richMessage }
+      if (params.replyToMessageId !== undefined) {
+        body.reply_parameters = { message_id: params.replyToMessageId, allow_sending_without_reply: true }
+      }
+      if (params.replyMarkup) body.reply_markup = params.replyMarkup
+      return retryOnceAfterFloodWait(
+        () => callTelegramApi<TelegramMessage>(token, 'sendRichMessage', body, options),
+        options?.signal
+      )
+    },
     answerCallbackQuery(token, params, options) {
       const body: Record<string, unknown> = {
         callback_query_id: params.callbackQueryId
@@ -922,12 +951,129 @@ export function createTelegramClient(): TelegramClient {
       return callTelegramApi<TelegramMessage>(
         token,
         'editMessageText',
-        { chat_id: params.chatId, message_id: params.messageId, text: params.text },
+        {
+          chat_id: params.chatId,
+          message_id: params.messageId,
+          text: params.text,
+          ...(params.replyMarkup ? { reply_markup: params.replyMarkup } : {})
+        },
+        options
+      )
+    },
+    editRichMessage(token, params, options) {
+      return callTelegramApi<TelegramMessage>(
+        token,
+        'editMessageText',
+        {
+          chat_id: params.chatId,
+          message_id: params.messageId,
+          rich_message: params.richMessage,
+          ...(params.replyMarkup ? { reply_markup: params.replyMarkup } : {})
+        },
         options
       )
     },
     deleteMessage(token, chatId, messageId, options) {
       return callTelegramApi<boolean>(token, 'deleteMessage', { chat_id: chatId, message_id: messageId }, options)
+    }
+  }
+}
+
+// ---- Rich messages with an automatic fallback to the plain/HTML methods ----
+
+export type RichFailureKind = 'unsupported' | 'invalid'
+
+/**
+ * What a failed rich call means. `unsupported`: Telegram does not know the method (sticky);
+ * `invalid`: it refused this content (this call only). null: not about rich at all (rate limit, server,
+ * network, blocked chat, "message is not modified", a message that is gone), so there is no fallback.
+ */
+export function classifyRichError(err: unknown): RichFailureKind | null {
+  if (!(err instanceof TelegramApiError)) return null
+  const text = err.message
+  if (err.statusCode === 404 || /method (is )?not found|unknown method|not implemented/i.test(text)) return 'unsupported'
+  if (err.statusCode !== 400) return null
+  if (/not modified|message to edit not found|message can'?t be edited|message_id_invalid|chat not found|user not found|bot was blocked|have no rights|not enough rights/i.test(text)) return null
+  return 'invalid'
+}
+
+export type RichFallback = { text: string; parseMode?: 'Markdown' | 'HTML'; replyMarkup?: TelegramInlineKeyboardMarkup }
+export type RichFallbackEvent = { kind: RichFailureKind; method: 'sendRichMessage' | 'editRichMessage'; error: unknown; first: boolean }
+
+export type RichSender = {
+  sendRich(
+    token: string,
+    params: { chatId: number | string; rich: InputRichMessage; replyToMessageId?: number; replyMarkup?: TelegramInlineKeyboardMarkup; fallback: RichFallback },
+    options?: TelegramRequestOptions
+  ): Promise<TelegramMessage>
+  editRich(
+    token: string,
+    params: { chatId: number | string; messageId: number; rich: InputRichMessage; replyMarkup?: TelegramInlineKeyboardMarkup; fallback: RichFallback },
+    options?: TelegramRequestOptions
+  ): Promise<TelegramMessage>
+}
+
+/**
+ * The one place that sends or edits rich messages. When Telegram rejects the rich method, the same
+ * screen goes out through sendMessage / editMessageText with `fallback`. `onFallback` is told each
+ * time, with `first` true only the first time per kind: the caller logs that one at warn.
+ * "Unsupported" is remembered, so later calls skip the rich method until the process restarts.
+ */
+export function createRichSender(
+  client: Pick<TelegramClient, 'sendRichMessage' | 'editRichMessage' | 'sendMessage' | 'editMessageText'>,
+  onFallback: (event: RichFallbackEvent) => void | Promise<void>
+): RichSender {
+  let unsupported = false
+  const seen = new Set<RichFailureKind>()
+  const note = async (kind: RichFailureKind, method: RichFallbackEvent['method'], error: unknown) => {
+    const first = !seen.has(kind)
+    seen.add(kind)
+    await onFallback({ kind, method, error, first })
+  }
+  return {
+    async sendRich(token, params, options) {
+      if (!unsupported) {
+        try {
+          return await client.sendRichMessage(
+            token,
+            { chatId: params.chatId, richMessage: params.rich, replyToMessageId: params.replyToMessageId, replyMarkup: params.replyMarkup },
+            options
+          )
+        } catch (err) {
+          const kind = classifyRichError(err)
+          if (!kind) throw err
+          if (kind === 'unsupported') unsupported = true
+          await note(kind, 'sendRichMessage', err)
+        }
+      }
+      const f = params.fallback
+      return client.sendMessage(
+        token,
+        { chatId: params.chatId, text: f.text, replyToMessageId: params.replyToMessageId, parseMode: f.parseMode, replyMarkup: f.replyMarkup },
+        options
+      )
+    },
+    async editRich(token, params, options) {
+      if (!unsupported) {
+        try {
+          return await client.editRichMessage(
+            token,
+            { chatId: params.chatId, messageId: params.messageId, richMessage: params.rich, replyMarkup: params.replyMarkup },
+            options
+          )
+        } catch (err) {
+          const kind = classifyRichError(err)
+          if (!kind) throw err
+          if (kind === 'unsupported') unsupported = true
+          await note(kind, 'editRichMessage', err)
+        }
+      }
+      const f = params.fallback
+      return client.editMessageText(
+        token,
+        { chatId: params.chatId, messageId: params.messageId, text: f.text, replyMarkup: f.replyMarkup },
+        options
+      )
     }
   }
 }

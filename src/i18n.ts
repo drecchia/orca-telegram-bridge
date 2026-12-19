@@ -2,6 +2,8 @@
 // Log entries stay English; only what the Telegram user reads is translated here. The panel has its
 // own catalog in panel-i18n.ts, in Orca's UI language.
 
+import type { DetailLabels } from './tasks-format'
+
 export type ReplyLanguage = 'en' | 'pt-BR' | 'es' | 'zh-CN'
 
 export const REPLY_LANGUAGES: ReplyLanguage[] = ['en', 'pt-BR', 'es', 'zh-CN']
@@ -31,11 +33,25 @@ export const TELEGRAM_COMMAND_NAMES = [
   'rename',
   'sync',
   'automations',
+  'tasks',
   'run',
   'status'
 ] as const
 
 export type TelegramCommandName = (typeof TELEGRAM_COMMAND_NAMES)[number]
+
+export type TasksTexts = {
+  title: (botName: string) => string
+  groups: Record<'needs_you' | 'in_progress' | 'waiting' | 'planned' | 'closed' | 'other', string>
+  page: (page: number, pages: number) => string
+  back: string
+  empty: string
+  groupEmpty: string
+  // One plain line for roles that may not see technical detail; the other carries the redacted cause.
+  failed: string
+  failedDetail: (detail: string) => string
+  detail: DetailLabels
+}
 
 export type HelpInfo = {
   botName: string
@@ -147,6 +163,8 @@ export type Messages = {
   automationState: (enabled: boolean, lastRunStatus?: string | null) => string
   runButton: (name: string) => string
   automationsFailed: (detail: string) => string
+  // /tasks: the overview title, the category names, page line, Back button, empty states, failures.
+  tasks: TasksTexts
   runUsage: string
   automationTriggered: (automationId: string) => string
   automationTriggeredToast: string
@@ -178,6 +196,7 @@ const en: Messages = {
     rename: 'Rename bound Orca chat (/rename <title>)',
     sync: 'Toggle Orca -> TG sync (/sync on|off)',
     automations: 'List & trigger Orca automations',
+    tasks: "List the Orca bot's tasks",
     run: 'Run an automation now (/run <id>)',
     status: 'Show connection and session status'
   },
@@ -229,6 +248,7 @@ const en: Messages = {
           '/rename <new title> - Rename the bound chat',
           '/sync [on|off] - Turn Orca -> Telegram sync on or off',
           '/automations - List and run automations',
+          "/tasks - Browse the Orca bot's tasks by status; tap a number for its detail",
           '/run <id> - Run an automation now',
           '/status - Show connection and chat status'
         ],
@@ -279,6 +299,52 @@ const en: Messages = {
     `${enabled ? 'enabled' : 'disabled'}${lastRunStatus ? `, last run: ${lastRunStatus}` : ''}`,
   runButton: (name) => `▶️ Run: ${name}`,
   automationsFailed: (detail) => `Could not list automations: ${detail}`,
+  tasks: {
+    title: (bot) => `📋 Tasks · ${bot}\nPick a category:`,
+    groups: { needs_you: 'Needs you', in_progress: 'In progress', waiting: 'Waiting', planned: 'Planned', closed: 'Closed', other: 'Other' },
+    page: (page, pages) => `page ${page}/${pages}`,
+    back: '‹ Back',
+    empty: 'No tasks yet. 🎉',
+    groupEmpty: 'Nothing here.',
+    failed: 'Could not get the tasks right now. Try again later.',
+    failedDetail: (detail) => `Could not get the tasks: ${detail}`,
+    detail: {
+      older: '‹ older',
+      newer: 'newer ›',
+      refresh: '🔄 Refresh',
+      gone: 'That task is not available anymore.',
+      noActivity: 'No activity yet.',
+      activity: (from, to, total) => `Activity ${from}–${to} of ${total}`,
+      status: { needs_you: 'Needs you', in_progress: 'In progress', waiting: 'Waiting', planned: 'Planned', done: 'Done', canceled: 'Canceled' },
+      created: 'created',
+      linkedWorker: 'worker linked',
+      linkedPr: 'PR linked',
+      linkedOther: (kind) => `linked ${kind}`,
+      workerStarted: 'worker started',
+      workerDone: 'worker done',
+      actorBot: 'bot',
+      actorOwner: 'owner',
+      actorOther: 'someone',
+      answered: 'answer',
+      confirmAnswer: (option, n, title) => `Answer '${option}' on #${n} ${title}?`,
+      confirm: '✅ Confirm',
+      cancel: '✖ Cancel',
+      sentAnswer: (option) => `📨 Sent your answer to the bot: '${option}'`,
+      sentToast: 'Sent your answer to the bot',
+      staleQuestion: 'This question changed or was already answered.',
+      freeTextHint: 'Reply to the bot in this chat to answer.',
+      fields: { title: 'title', doneMeans: 'done means', description: 'description' },
+      actions: {
+        done: '✅ Done',
+        cancelItem: '✖ Cancel item',
+        confirmDone: (n, title) => `Mark #${n} ${title} as done?`,
+        confirmCancel: (n, title) => `Cancel #${n} ${title}? It will be closed as dropped.`,
+        sent: (n, title) => `📨 Sent to the bot - it will close the item and the task list will show it as closed. #${n} ${title}`,
+        sentToast: 'Sent to the bot',
+        notOpen: 'This task is no longer open.'
+      }
+    }
+  },
   runUsage: 'Usage: /run <automationId> (see the IDs with /automations, or tap a button there to run one)',
   automationTriggered: (automationId) => `Automation started: ${automationId}`,
   automationTriggeredToast: 'Automation started',
@@ -307,6 +373,7 @@ const ptBR: Messages = {
     rename: 'Renomear a conversa vinculada (/rename <título>)',
     sync: 'Ativar ou desativar a sincronização Orca -> TG (/sync on|off)',
     automations: 'Listar e executar automações do Orca',
+    tasks: 'Listar as tarefas do bot Orca',
     run: 'Executar uma automação agora (/run <id>)',
     status: 'Ver o status da conexão e da conversa'
   },
@@ -359,6 +426,7 @@ const ptBR: Messages = {
           '/rename <novo título> - Renomear a conversa vinculada',
           '/sync [on|off] - Ativar ou desativar a sincronização Orca -> Telegram',
           '/automations - Listar e executar automações',
+          '/tasks - Ver as tarefas do bot Orca por status; toque no número para ver o detalhe',
           '/run <id> - Executar uma automação agora',
           '/status - Ver o status da conexão e da conversa'
         ],
@@ -409,6 +477,52 @@ const ptBR: Messages = {
     `${ptOnOff(enabled)}${lastRunStatus ? `, última execução: ${lastRunStatus}` : ''}`,
   runButton: (name) => `▶️ Executar: ${name}`,
   automationsFailed: (detail) => `Falha ao listar as automações: ${detail}`,
+  tasks: {
+    title: (bot) => `📋 Tarefas · ${bot}\nEscolha uma categoria:`,
+    groups: { needs_you: 'Precisa de você', in_progress: 'Em andamento', waiting: 'Aguardando', planned: 'Planejadas', closed: 'Encerradas', other: 'Outras' },
+    page: (page, pages) => `página ${page}/${pages}`,
+    back: '‹ Voltar',
+    empty: 'Nenhuma tarefa por enquanto. 🎉',
+    groupEmpty: 'Nada aqui.',
+    failed: 'Não foi possível obter as tarefas agora. Tente novamente mais tarde.',
+    failedDetail: (detail) => `Não foi possível obter as tarefas: ${detail}`,
+    detail: {
+      older: '‹ anteriores',
+      newer: 'recentes ›',
+      refresh: '🔄 Atualizar',
+      gone: 'Essa tarefa não está mais disponível.',
+      noActivity: 'Ainda sem atividade.',
+      activity: (from, to, total) => `Atividade ${from}–${to} de ${total}`,
+      status: { needs_you: 'Precisa de você', in_progress: 'Em andamento', waiting: 'Aguardando', planned: 'Planejada', done: 'Concluída', canceled: 'Cancelada' },
+      created: 'criada',
+      linkedWorker: 'worker vinculado',
+      linkedPr: 'PR vinculado',
+      linkedOther: (kind) => `vinculado ${kind}`,
+      workerStarted: 'worker iniciado',
+      workerDone: 'worker concluído',
+      actorBot: 'bot',
+      actorOwner: 'dono',
+      actorOther: 'alguém',
+      answered: 'resposta',
+      confirmAnswer: (option, n, title) => `Responder '${option}' em #${n} ${title}?`,
+      confirm: '✅ Confirmar',
+      cancel: '✖ Cancelar',
+      sentAnswer: (option) => `📨 Resposta enviada ao bot: '${option}'`,
+      sentToast: 'Resposta enviada ao bot',
+      staleQuestion: 'Esta pergunta mudou ou já foi respondida.',
+      freeTextHint: 'Responda ao bot neste chat para responder.',
+      fields: { title: 'título', doneMeans: 'critério de conclusão', description: 'descrição' },
+      actions: {
+        done: '✅ Concluir',
+        cancelItem: '✖ Cancelar tarefa',
+        confirmDone: (n, title) => `Marcar #${n} ${title} como concluída?`,
+        confirmCancel: (n, title) => `Cancelar #${n} ${title}? Ela será encerrada como descartada.`,
+        sent: (n, title) => `📨 Enviado ao bot - ele vai encerrar o item e a lista de tarefas vai mostrá-lo como encerrado. #${n} ${title}`,
+        sentToast: 'Enviado ao bot',
+        notOpen: 'Esta tarefa não está mais aberta.'
+      }
+    }
+  },
   runUsage: 'Uso: /run <automationId> (veja os IDs com /automations ou toque em um botão de lá para executar)',
   automationTriggered: (automationId) => `Automação iniciada: ${automationId}`,
   automationTriggeredToast: 'Automação iniciada',
@@ -436,6 +550,7 @@ const es: Messages = {
     rename: 'Renombrar la conversación vinculada (/rename <título>)',
     sync: 'Activar o desactivar la sincronización Orca -> TG (/sync on|off)',
     automations: 'Listar y ejecutar automatizaciones de Orca',
+    tasks: 'Listar las tareas del bot de Orca',
     run: 'Ejecutar una automatización ahora (/run <id>)',
     status: 'Ver el estado de la conexión y de la conversación'
   },
@@ -488,6 +603,7 @@ const es: Messages = {
           '/rename <nuevo título> - Renombrar la conversación vinculada',
           '/sync [on|off] - Activar o desactivar la sincronización Orca -> Telegram',
           '/automations - Listar y ejecutar automatizaciones',
+          '/tasks - Ver las tareas del bot de Orca por estado; toca el número para ver el detalle',
           '/run <id> - Ejecutar una automatización ahora',
           '/status - Ver el estado de la conexión y de la conversación'
         ],
@@ -538,6 +654,52 @@ const es: Messages = {
     `${esOnOff(enabled)}${lastRunStatus ? `, última ejecución: ${lastRunStatus}` : ''}`,
   runButton: (name) => `▶️ Ejecutar: ${name}`,
   automationsFailed: (detail) => `Error al listar las automatizaciones: ${detail}`,
+  tasks: {
+    title: (bot) => `📋 Tareas · ${bot}\nElige una categoría:`,
+    groups: { needs_you: 'Te necesita', in_progress: 'En curso', waiting: 'En espera', planned: 'Planificadas', closed: 'Cerradas', other: 'Otras' },
+    page: (page, pages) => `página ${page}/${pages}`,
+    back: '‹ Volver',
+    empty: 'Aún no hay tareas. 🎉',
+    groupEmpty: 'No hay nada aquí.',
+    failed: 'No se pudieron obtener las tareas ahora. Inténtalo más tarde.',
+    failedDetail: (detail) => `No se pudieron obtener las tareas: ${detail}`,
+    detail: {
+      older: '‹ anteriores',
+      newer: 'recientes ›',
+      refresh: '🔄 Actualizar',
+      gone: 'Esa tarea ya no está disponible.',
+      noActivity: 'Aún no hay actividad.',
+      activity: (from, to, total) => `Actividad ${from}–${to} de ${total}`,
+      status: { needs_you: 'Te necesita', in_progress: 'En curso', waiting: 'En espera', planned: 'Planificada', done: 'Hecha', canceled: 'Cancelada' },
+      created: 'creada',
+      linkedWorker: 'worker vinculado',
+      linkedPr: 'PR vinculado',
+      linkedOther: (kind) => `vinculado ${kind}`,
+      workerStarted: 'worker iniciado',
+      workerDone: 'worker terminado',
+      actorBot: 'bot',
+      actorOwner: 'dueño',
+      actorOther: 'alguien',
+      answered: 'respuesta',
+      confirmAnswer: (option, n, title) => `¿Responder '${option}' en #${n} ${title}?`,
+      confirm: '✅ Confirmar',
+      cancel: '✖ Cancelar',
+      sentAnswer: (option) => `📨 Respuesta enviada al bot: '${option}'`,
+      sentToast: 'Respuesta enviada al bot',
+      staleQuestion: 'Esta pregunta cambió o ya fue respondida.',
+      freeTextHint: 'Responde al bot en este chat para contestar.',
+      fields: { title: 'título', doneMeans: 'criterio de cierre', description: 'descripción' },
+      actions: {
+        done: '✅ Completar',
+        cancelItem: '✖ Cancelar tarea',
+        confirmDone: (n, title) => `¿Marcar #${n} ${title} como completada?`,
+        confirmCancel: (n, title) => `¿Cancelar #${n} ${title}? Se cerrará como descartada.`,
+        sent: (n, title) => `📨 Enviado al bot: cerrará el elemento y la lista de tareas lo mostrará como cerrado. #${n} ${title}`,
+        sentToast: 'Enviado al bot',
+        notOpen: 'Esta tarea ya no está abierta.'
+      }
+    }
+  },
   runUsage: 'Uso: /run <automationId> (mira los IDs con /automations o toca un botón allí para ejecutarla)',
   automationTriggered: (automationId) => `Automatización iniciada: ${automationId}`,
   automationTriggeredToast: 'Automatización iniciada',
@@ -565,6 +727,7 @@ const zhCN: Messages = {
     rename: '重命名绑定的 Orca 会话 (/rename <标题>)',
     sync: '开关 Orca -> TG 同步 (/sync on|off)',
     automations: '列出并触发 Orca 自动化任务',
+    tasks: '查看 Orca 机器人的任务',
     run: '立即执行自动化任务 (/run <id>)',
     status: '查看连接与会话状态'
   },
@@ -616,6 +779,7 @@ const zhCN: Messages = {
           '/rename <新标题> - 重命名当前绑定的会话',
           '/sync [on|off] - 开关 Orca 端消息双向同步',
           '/automations - 查看并触发自动化任务',
+          '/tasks - 按状态查看 Orca 机器人的任务；点编号查看详情',
           '/run <id> - 立即执行指定自动化任务',
           '/status - 查看连接与会话状态'
         ],
@@ -666,6 +830,52 @@ const zhCN: Messages = {
     `${enabled ? '启用' : '停用'}${lastRunStatus ? `，上次：${lastRunStatus}` : ''}`,
   runButton: (name) => `▶️ 运行：${name}`,
   automationsFailed: (detail) => `获取自动化任务失败：${detail}`,
+  tasks: {
+    title: (bot) => `📋 任务 · ${bot}\n请选择分类：`,
+    groups: { needs_you: '需要你处理', in_progress: '进行中', waiting: '等待中', planned: '已计划', closed: '已关闭', other: '其他' },
+    page: (page, pages) => `第 ${page}/${pages} 页`,
+    back: '‹ 返回',
+    empty: '暂时没有任务。🎉',
+    groupEmpty: '这里没有任务。',
+    failed: '现在无法获取任务，请稍后再试。',
+    failedDetail: (detail) => `获取任务失败：${detail}`,
+    detail: {
+      older: '‹ 更早',
+      newer: '更新 ›',
+      refresh: '🔄 刷新',
+      gone: '该任务已不可用。',
+      noActivity: '暂无动态。',
+      activity: (from, to, total) => `动态 ${from}–${to} / 共 ${total}`,
+      status: { needs_you: '需要你', in_progress: '进行中', waiting: '等待中', planned: '已计划', done: '已完成', canceled: '已取消' },
+      created: '已创建',
+      linkedWorker: '已关联 worker',
+      linkedPr: '已关联 PR',
+      linkedOther: (kind) => `已关联 ${kind}`,
+      workerStarted: 'worker 已启动',
+      workerDone: 'worker 已完成',
+      actorBot: '机器人',
+      actorOwner: '所有者',
+      actorOther: '其他人',
+      answered: '回答',
+      confirmAnswer: (option, n, title) => `在 #${n} ${title} 上回答“${option}”？`,
+      confirm: '✅ 确认',
+      cancel: '✖ 取消',
+      sentAnswer: (option) => `📨 已把你的回答发给机器人：“${option}”`,
+      sentToast: '已把你的回答发给机器人',
+      staleQuestion: '这个问题已变化或已被回答。',
+      freeTextHint: '在此聊天中回复机器人即可回答。',
+      fields: { title: '标题', doneMeans: '完成标准', description: '描述' },
+      actions: {
+        done: '✅ 完成',
+        cancelItem: '✖ 取消任务',
+        confirmDone: (n, title) => `将 #${n} ${title} 标记为已完成？`,
+        confirmCancel: (n, title) => `取消 #${n} ${title}？它将作为已放弃关闭。`,
+        sent: (n, title) => `📨 已发送给机器人——它会关闭该事项，任务列表随后会显示为已关闭。#${n} ${title}`,
+        sentToast: '已发送给机器人',
+        notOpen: '该任务已不是未完成状态。'
+      }
+    }
+  },
   runUsage: '用法：/run <automationId>（可先用 /automations 查看任务 ID 或直接点击按钮运行）',
   automationTriggered: (automationId) => `已触发自动化任务：${automationId}`,
   automationTriggeredToast: '已触发自动化任务',

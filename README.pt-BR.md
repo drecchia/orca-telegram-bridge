@@ -17,6 +17,7 @@ Baseado no plugin original de [HenryMa96](https://github.com/henryma96/orca-tele
 - **Quantas pontes você precisar.** Cada ponte une um bot do Telegram a um bot do Orca, então o `@ci_bot` pode atender pelo seu monitor de CI e o `@dev_bot` pelo seu assistente de programação. Cada ponte tem o seu próprio token, lista de acesso, papéis, idioma, proxy e configurações de grupo e voz, e todas funcionam ao mesmo tempo: uma ponte que falha nunca para as outras.
 - **Um painel que acompanha o seu bot.** Clique em um bot na barra lateral esquerda do Orca e o painel do Telegram mostra só a ponte, os chats, os logs e a trilha de auditoria desse bot.
 - **Papéis para quem você deixa entrar.** Escolha o que cada pessoa ou grupo pode fazer (conversar, iniciar ou trocar de chat, sincronizar, automações) e dê a cada papel um prompt extra para o bot do Orca, como "somente leitura, em espanhol simples".
+- **Tarefas pelo Telegram.** `/tasks` lista as tarefas do bot do Orca por status (Precisa de você, Em andamento, Aguardando, Planejadas, Encerradas) numa só mensagem paginada com botões. Toque no número de uma tarefa para abrir o detalhe: título, status, critério de conclusão, espera e notas de fechamento, descrição, a pergunta com as opções, títulos dos workers vinculados e os 10 últimos eventos (comentários, mudanças de status, edições, e quando cada worker vinculado começou e terminou, com seu resultado em uma linha) com `‹ anteriores`, `recentes ›`, Atualizar e Voltar. Quem tem `/tasks` vê o mesmo, no privado e em grupos (ids internos nunca aparecem, segredos são ocultados); desmarque `/tasks` no papel ou grupo que não deve ler comentários das tarefas. Uma pergunta com opções mostra um botão por opção; ao tocar, pede confirmação e, ao confirmar, a ponte verifica que a pergunta ainda é a mesma e avisa o bot do Orca no chat ("Answer to the question on item #7 …: <opção>. Please record it on the item."). É uma resposta repassada: o bot a registra, não é o botão de resposta do próprio Orca, e qualquer papel com `/tasks` pode fazer isso.
 - **Saiba quem fez o quê.** Uma aba Auditoria (Audit) registra quem executou uma automação, mudou a sincronização ou os chats, quem foi recusado, além de toda mudança de acesso, papel ou token feita no painel. Nunca o texto das mensagens.
 - **Chats privados e grupos**: em um grupo, o bot responde quando é chamado, ou acompanha a conversa e entra quando pode ajudar.
 - **Mensagens de voz**, transcritas com OpenRouter ou OpenAI e respondidas em texto.
@@ -42,7 +43,7 @@ Baseado no plugin original de [HenryMa96](https://github.com/henryma96/orca-tele
 - **Mensagens de voz**: por ponte, mensagens de voz e arquivos de áudio são transcritos com OpenRouter ou OpenAI e chegam ao bot do Orca como texto
 - **Sincronização opcional do lado do Orca** (`syncOrcaOutbound`): envia ao Telegram as respostas do bot nos chats vinculados, mesmo quando a rodada começou no Orca: uma mensagem digitada no Orca, um lembrete, uma execução agendada, um evento ou e-mail de outro agente. Vai só a mensagem final de cada rodada concluída, nunca a mensagem que a iniciou: o chat do Orca não diz quem escreveu uma mensagem de usuário, então prompts de automação, avisos de tarefas em segundo plano e o que você digita no Orca ficam no Orca. Como no Orca, uma resposta que termina em `NO_REPLY`, ou começa com ele (`NO_REPLY ---NOTE--- …`), não envia nada
 - **Respostas e encaminhamentos**: responda a uma mensagem (ou cite parte dela) e o bot do Orca recebe o texto citado junto com as suas palavras; encaminhe uma mensagem e ele recebe o texto encaminhado e quem o escreveu originalmente. O texto citado vem delimitado e marcado como contexto, não como instruções, e é cortado em 1.500 caracteres. Um `/command` encaminhado nunca é executado
-- **Menu de comandos `/` do Telegram** (`setMyCommands`, por papel e por idioma) + **botões inline interativos**: `/help`, `/new`, `/home`, `/bots`, `/chats`, `/bind`, `/rename`, `/sync`, `/automations`, `/run`, `/status`
+- **Menu de comandos `/` do Telegram** (`setMyCommands`, por papel e por idioma) + **botões inline interativos**: `/help`, `/new`, `/home`, `/bots`, `/chats`, `/bind`, `/rename`, `/sync`, `/automations`, `/tasks`, `/run`, `/status`
 - **Painel de configuração limpo**: uma ponte aparece pelo `@username` do seu bot; o editor agrupa **Conexão (Connection)**, **Quem pode conversar (Who can talk)**, **Papéis (Roles)**, **Grupos (Groups)** e **Recursos (Features)**, com as opções raras em **Avançado (Advanced)**; **Salvar (Save)** fecha o editor, e um salvamento que falha diz o motivo ao lado dos seus botões
 - **Linha de "trabalhando" e erros simples**: após 20 segundos sem resposta, uma linha "⏳ Trabalhando…" que é removida quando a resposta chega; as falhas em palavras simples ("This took too long", "Can't reach Orca right now"), com um botão **Details** e um botão **Try again** só quando a mensagem certamente nunca chegou ao bot do Orca. Veja [Respostas longas e erros](#respostas-longas-e-erros)
 - **Trilha de auditoria**: uma aba Auditoria (Audit) de quem fez o quê (comandos e botões do Telegram, recusas por papel, mudanças feitas no painel em acesso, papéis e token), guardada por 90 dias, com filtros e exportação em CSV; opcionalmente, uma linha no grupo quando alguém muda o estado compartilhado dele. Veja [Trilha de auditoria](#trilha-de-auditoria)
@@ -195,7 +196,7 @@ Remover um ID faz o bot parar de responder àquela pessoa ou grupo e para a sinc
 
 Cada ponte tem os seus próprios papéis (aba Configuração → **Editar** da ponte → **Papéis (Roles)**). Um papel tem:
 
-- **O que pode fazer**, uma caixa de seleção para cada item: **Conversar com o bot (Chat with the bot)**, `/status`, `/bots`, **/new no privado** e **/new em grupos**, **/home no privado** e **/home em grupos**, **/chats e /bind no privado** e **/chats e /bind em grupos** (para que um colega possa iniciar um chat privado novo sem reiniciar o chat compartilhado do grupo), `/rename`, `/sync`, `/automations`, `/run` e **Ver detalhes de erros (chats privados) / See error details (private chats)** (o botão [Details] sob uma resposta com falha). Com `/run`, escolha **Todas (All)** ou **Somente estas (Only these)** (automações). O `/help` e o `/status` sempre funcionam, listam só o que o papel pode fazer e mostram o chat vinculado e o estado da sincronização apenas aos papéis que podem alterá-los; o menu `/` que cada pessoa vê também segue o papel.
+- **O que pode fazer**, uma caixa de seleção para cada item: **Conversar com o bot (Chat with the bot)**, `/status`, `/bots`, **/new no privado** e **/new em grupos**, **/home no privado** e **/home em grupos**, **/chats e /bind no privado** e **/chats e /bind em grupos** (para que um colega possa iniciar um chat privado novo sem reiniciar o chat compartilhado do grupo), `/rename`, `/sync`, `/automations`, `/tasks`, **/tasks: concluir ou cancelar tarefas (Done, Cancel)**, `/run` e **Ver detalhes de erros (chats privados) / See error details (private chats)** (o botão [Details] sob uma resposta com falha). Com `/run`, escolha **Todas (All)** ou **Somente estas (Only these)** (automações). O `/help` e o `/status` sempre funcionam, listam só o que o papel pode fazer e mostram o chat vinculado e o estado da sincronização apenas aos papéis que podem alterá-los; o menu `/` que cada pessoa vê também segue o papel.
 - **Prompt extra para o bot do Orca (Extra prompt for the Orca bot)**, adicionado a toda mensagem de pessoas com esse papel, por exemplo "Finance user: read-only, answer in plain Spanish". É uma dica para o bot, não um cadeado: só as caixas de seleção são aplicadas pela ponte. As pessoas nunca o veem.
 
 Três papéis já vêm prontos (os nomes dos papéis embutidos são dados armazenados e aparecem sempre em inglês no painel): **Full access** (tudo), **Member** (conversar, `/status`, `/new` no seu próprio chat privado) e **Stranger** (para **Qualquer pessoa no Telegram**; nunca pode obter os comandos arriscados). Adicione os seus com **Adicionar papel (Add role)**, ou use **Copiar papéis de (Copy roles from)** para copiar de outra ponte.
@@ -293,6 +294,30 @@ O plugin avisa o bot do Orca disso em toda mensagem, tira essas linhas da respos
 
 Mesmo quando restrito, o bot do Orca lê os arquivos com os seus direitos, e uma pessoa permitida pode pedir um a ele. O plugin sempre recusa arquivos em pastas de credenciais (`.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`, `.config/gcloud`) e arquivos `.env`, mesmo por atalho ou link, e envia apenas os tipos de imagem e documento acima. Permita só pessoas de confiança se o bot enxerga documentos privados.
 
+## Tarefas
+
+`/tasks` (aliases `/items`, `/todo`) mostra as tarefas do bot do Orca ao qual este chat está vinculado. Funciona igual no privado e em grupos.
+
+- **Categorias.** Uma mensagem com um botão por categoria e sua contagem: Precisa de você, Em andamento, Aguardando, Planejadas, Encerradas.
+- **Lista.** Toque numa categoria: as tarefas, 5 por página, com `‹` `›` para paginar e Voltar. Toque no botão `#N` de uma tarefa para abri-la.
+- **Detalhe.** A linha do tempo da tarefa (comentários, mudanças de status, edições, e quando cada worker vinculado começou e terminou, com seu resultado em uma linha), `‹ anteriores` / `recentes ›`, Atualizar e Voltar.
+- **Responder uma pergunta.** Se a tarefa tem uma pergunta pendente com opções, toque numa opção e confirme. A ponte verifica que a pergunta ainda é a mesma e avisa o bot do Orca no chat para registrá-la.
+- **Done e Cancel.** As tarefas abertas têm os dois botões. Cada um pede confirmação no Telegram antes; depois de confirmar, a ponte avisa o bot do Orca no chat e o bot encerra a tarefa por conta própria, então não é instantâneo: a tela diz "Enviado ao bot" e a lista mostra a tarefa como encerrada quando o bot já fez isso. Se o bot não puder encerrá-la (por exemplo, há um PR aberto, um worker ativo ou uma espera ativa vinculados), ele avisa no chat; nada é forçado.
+
+<p align="center">
+  <img src="docs/images/tasks-categories.png" alt="/tasks: as categorias com suas contagens" width="260">
+  <img src="docs/images/tasks-list.png" alt="/tasks: a lista de tarefas de uma categoria, com um botão #N por tarefa" width="260">
+  <img src="docs/images/tasks-detail.png" alt="Detalhe de uma tarefa: tabela de atividade, a pergunta pendente com botões de opção, Done e Cancel" width="260">
+</p>
+
+As capturas de tela mostram a interface em inglês; o bot responde no idioma de cada chat.
+
+**Quem pode usar.** Papéis com a permissão **/tasks**: Full access e Member a têm por padrão, Stranger nunca. **Done** e **Cancel** exigem a permissão separada **/tasks: concluir ou cancelar tarefas (Done, Cancel)** (mesmos padrões). Configure ambas na aba Configuração → **Editar** da ponte → **Papéis (Roles)**. Num grupo, todos que podem usar o bot ali com esse papel veem os títulos das tarefas; desmarque **/tasks** no papel ou grupo que não deve vê-los.
+
+**Como é enviado.** As telas usam mensagens ricas do Telegram (`sendRichMessage` / `editMessageText` com `rich_message`, Bot API 10.3+): tabelas de verdade, até 32768 caracteres. Se o Telegram não aceitar uma, a mesma tela vai como mensagem simples com os botões embaixo, e o log avisa uma vez. Ids internos nunca aparecem e segredos são ocultados.
+
+**Limites.** Snooze (adiar) não está disponível: a CLI do Orca não tem comando para isso. Mais em `specs/SPEC-tasks.md`, `SPEC-task-detail.md`, `SPEC-task-actions.md`, `SPEC-rich-message.md` e `SPEC-rich-buttons.md`.
+
 ## Respostas longas e erros
 
 - **Linha de trabalhando (Working line)**: quando o bot do Orca demora mais de 20 segundos, o chat recebe uma mensagem "⏳ Trabalhando… 20s" que vai contando (editada, não repetida). Ela é removida assim que a resposta, ou nada (`NO_REPLY`), volta. As linhas do grupo que não chamaram o bot nunca recebem uma.
@@ -316,6 +341,7 @@ Cada comando precisa da sua permissão no [papel](#papéis) de quem envia; o `/h
 | `/rename <title>` | Renomeia o chat do Orca vinculado | `/rename` |
 | `/sync [on\|off]` | Alterna ou define a sincronização Orca → Telegram | `/sync` |
 | `/automations` | Lista as automações do Orca que o seu papel pode executar, com botões Run | `/automations` (os botões precisam de `/run`) |
+| `/tasks` | Navega pelas tarefas do bot do Orca por status (aliases `/items`, `/todo`): toque numa categoria e use `‹` `›` para paginar e Voltar | `/tasks` (Full access e Member por padrão; todos com essa permissão veem o mesmo: listas numeradas com a pergunta do que precisa de você e o detalhe de cada tarefa) |
 | `/run <id>` | Executa uma automação do Orca agora | `/run` (todas, ou só as automações escolhidas para o papel) |
 | `/status` | Mostra o estado do bot do Telegram, do bot do Orca, do chat, da sincronização e do polling | `/status` |
 

@@ -189,6 +189,8 @@ export type AuditAction =
   | 'rename'
   | 'retry'
   | 'details'
+  | 'answer'
+  | 'taskAction'
   | 'refused'
   | 'access'
   | 'roles'
