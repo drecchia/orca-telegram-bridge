@@ -13,7 +13,7 @@
 
 ## CLI facts (verified against the CLI)
 - `orca bot item done <n> [--note <text>] [--force --reason <text>] --json` — refuses while an open/draft PR, a live worker or an active wait is linked.
-- `orca bot item cancel <n> --reason <text> [--force] --json` — reason required; fixed English text `Canceled from Telegram by the owner`.
+- `orca bot item cancel <n> --reason <text> [--force] --json` — reason required; fixed English text `canceled from Telegram`.
 - (Run from the bot's chat only, see above.) `done` and `cancel` have **no `--expected-version`** flag in `--help` (only `set` has it). So the bridge cannot pass a version: it re-reads the item right before writing (`item show`, same owner check as every other /tasks tap) and refuses unless the item is still open. A change between that read and the write is a race the CLI would have to guard; listed as an open question.
 - No CLI command sets `snoozedUntil`.
 
@@ -24,6 +24,7 @@ The item JSON has `snoozedUntil`, but no command writes it (`bot item` has only 
 - New role permission **`taskActions`** (panel label `/tasks: close items (Done, Cancel)` in four languages). **On by default for Full access and Member** (Members can use it too); **never for Stranger** (`STRANGER_FORBIDDEN`). It can still be unticked per role in the panel.
 - **Migration** (the pattern of the `tasks` permission): Full access always keeps every permission (`normalizeRoles`); a **Member saved before this version gets `taskActions` once** (storage flag `migration.taskActionsPermission`, set on a fresh install too, so a later untick by an admin stays); a fresh install already has it in the default Member role.
 - `permissionForCallback`: `t:k:…`, `t:z:…` need `taskActions` (the generic `t:` still needs `tasks`). A role without it gets the normal refusal line and an audit `refused`, and nothing is sent to the bot.
+- The relay is a chat message to the bot, so `t:k:…`, `t:z:…` (like the answer buttons `t:a:…`, `t:y:…`) also need `chat`; without it the tap is refused the same way.
 - The detail view shows the Done/Cancel buttons only to a role that has `taskActions` (and for open items).
 
 ## Callbacks (stateless, ≤ 64 bytes)
@@ -34,9 +35,9 @@ The item JSON has `snoozedUntil`, but no command writes it (`bot item` has only 
 2. `t:k` → re-read the item; if gone or no longer open: alert "This task is no longer open." and the detail is shown again; else the **confirmation** (text names the action and `#n <title>`) with **Confirm** (`t:z`) and **Back** (to the detail) in the content (rich) / bottom (plain), like the answer confirmation.
 3. `t:z` → re-read the item again (never trust the first read); gone or no longer open → refused as in step 2, nothing is sent. Otherwise the result screen is shown and the request is relayed to the bot:
    - Result screen (4 languages): "📨 Sent to the bot - it will close the item and the task list will show it as closed. #n <title>" with **‹ Back** (re-reads the list group). It makes **no claim** that the item is closed. Audit `taskAction` done (`relayed`); one info log line.
-   - Relayed text (fixed English; only the number and the title vary):
-     - done: `Owner confirmed in Telegram: mark item #27 (<title>) as done. If the CLI refuses because of linked open work, tell me and do not force.`
-     - cancel: `Owner confirmed in Telegram: cancel item #27 (<title>). Reason: canceled from Telegram by the owner.`
+   - Relayed text (fixed English; only the number and the title vary). It does not say "the owner": the bot sees the real sender's label and role prompt, and the tapper may be any role with `taskActions`.
+     - done: `Confirmed in Telegram: mark item #27 (<title>) as done. If the CLI refuses because of linked open work, tell me and do not force.`
+     - cancel: `Confirmed in Telegram: cancel item #27 (<title>). Reason: canceled from Telegram.`
    - The title is redacted, then reduced to one line of plain words (control characters and line breaks become spaces; `` ` * _ ~ | < > ( ) [ ] { } " ' # @ \ `` removed), then clipped to 80 characters, so it cannot close the parentheses, add instructions or markup. The instruction text is constant.
    - If the relay fails, the usual "try again" path of a failed message applies; the screen already said "Sent to the bot" only because the request is queued for the bot, not because anything is closed.
 4. **Force path removed.** "Done anyway" / "Cancel anyway" (`--force`) and the "open work linked" screen are gone, with their strings and tests: the plugin no longer sees the CLI's refusal (the bot runs the command), so it cannot decide to force. The relayed done text tells the bot to report a refusal and not to force; forcing stays a decision for the person in the bot's chat. No clean way to keep it.

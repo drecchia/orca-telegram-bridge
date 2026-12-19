@@ -1764,11 +1764,13 @@ export class BridgeRuntime {
 
     // A button acts only when the tapper's role may do what it does; a Run button also needs that
     // automation on the role's list. A refusal answers the tap and does nothing else.
+    // A /tasks answer or Done / Cancel (t:a/y, t:k/z) ends as a chat message to the Orca bot, so it also needs 'chat'.
     const role = this.roleOf(fromId, cq.message.chat)
     const data = cq.data
     if (
       !roleAllows(role, permissionForCallback(data, isGroupChat(cq.message.chat))) ||
-      (data.startsWith('r:') && !roleMayRun(role, data.slice(2)))
+      (data.startsWith('r:') && !roleMayRun(role, data.slice(2))) ||
+      (/^t:[aykz]:/.test(data) && !roleAllows(role, 'chat'))
     ) {
       await this.appendLog(
         'info',

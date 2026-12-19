@@ -7253,6 +7253,25 @@ test('answering needs the tasks permission before anything runs; free-text quest
   })
 })
 
+test('answering and Done / Cancel also need chat: they end as a chat message to the bot; a role with tasks but no chat is refused, nothing is sent', async () => {
+  const viewer: BridgeRole = { id: 'viewer', name: 'Viewer', permissions: ['tasks', 'taskActions'], prompt: '', runAutomationIds: null }
+  await withRoles(
+    { allowedUserIds: '42', roles: asJson([...defaultRoles(), viewer]), roleAssignments: { '42': 'viewer' } },
+    async (controller, deps, manager) => {
+      deps.taskShows.set(7, askedShow(7))
+      await within(controller.handleIncomingUpdate(buttonUpdate(1, 42, 42, 't:i:7:needs_you:0')), 'detail still allowed')
+      assert.match(deps.editedMessages.at(-1)!.text, /^#7 Task 7/)
+      const refused = ['t:a:7:needs_you:0:e50:0:0', 't:y:7:needs_you:0:e50:0:0', 't:k:7:needs_you:0:d', 't:z:7:needs_you:0:c']
+      for (const [i, data] of refused.entries()) {
+        await within(controller.handleIncomingUpdate(buttonUpdate(2 + i, 42, 42, data)), data)
+        assert.equal(deps.answeredCallbacks.at(-1)?.text, t('en').notAllowedForRole)
+      }
+      assert.equal(deps.sentToBots.length, 0)
+      assert.deepEqual(manager.listAudit({}).entries.map((e) => e.action), ['refused', 'refused', 'refused', 'refused'])
+    }
+  )
+})
+
 test('answering: the relayed message carries no reply context, even when /tasks was sent as a reply', async () => {
   await withRoles({ allowedUserIds: '43', roleAssignments: { '43': 'member' } }, async (controller, deps) => {
     deps.taskShows.set(7, askedShow(7, 'e50', { question: { ...(askedShow(7).item.question as unknown as object), decisions: [{ question: 'M?', replies: [{ label: 'Yes,\n merge' }] }] } }))
@@ -7398,7 +7417,7 @@ test('task actions: detail shows Done / Cancel for an open item; ask -> confirma
     await within(controller.handleIncomingUpdate(buttonUpdate(3, 42, 42, 't:z:7:planned:2:d')), 'confirm done')
     assert.equal(deps.sentToBots.length, 1)
     const body = relayed(deps)[0]
-    assert.ok(body.endsWith('Owner confirmed in Telegram: mark item #7 (Task 7) as done. If the CLI refuses because of linked open work, tell me and do not force.'), body)
+    assert.ok(body.endsWith('Confirmed in Telegram: mark item #7 (Task 7) as done. If the CLI refuses because of linked open work, tell me and do not force.'), body)
     const edit = deps.editedMessages.find((m) => m.text.includes('Sent to the bot'))!
     assert.ok(edit.text.includes('it will close the item and the task list will show it as closed') && edit.text.includes('#7 Task 7'))
     assert.ok(!/marked|canceled #|is closed/i.test(edit.text.replace('show it as closed', '')), 'no claim that it is closed')
@@ -7410,7 +7429,7 @@ test('task actions: cancel is relayed with the fixed reason; the relayed message
   await withRoles({ allowedUserIds: '42', roleAssignments: { '42': 'full' } }, async (controller, deps) => {
     deps.taskShows.set(9, showOf(9, { botId: 'bot-1', name: 'Assistant' }, { status: 'in_progress' }))
     await within(controller.handleIncomingUpdate(buttonUpdate(1, 42, 42, 't:z:9:in_progress:9999:c')), 'cancel')
-    assert.ok(relayed(deps)[0].endsWith('Owner confirmed in Telegram: cancel item #9 (Task 9). Reason: canceled from Telegram by the owner.'), relayed(deps)[0])
+    assert.ok(relayed(deps)[0].endsWith('Confirmed in Telegram: cancel item #9 (Task 9). Reason: canceled from Telegram.'), relayed(deps)[0])
     assert.ok(!relayed(deps)[0].includes('[quote'), 'no reply context')
     deps.taskShows.set(10, showOf(10, { botId: 'bot-1', name: 'Assistant' }, { status: 'done' }))
     await within(controller.handleIncomingUpdate(buttonUpdate(2, 42, 42, 't:i:10:done:0')), 'detail of a closed item')
@@ -7426,13 +7445,13 @@ test('task actions: the item title cannot forge the relayed text (single line, n
     deps.taskShows.set(7, raw as never)
     await within(controller.handleIncomingUpdate(buttonUpdate(1, 42, 42, 't:z:7:planned:0:d')), 'confirm')
     const body = relayed(deps)[0]
-    assert.ok(body.includes('Owner confirmed in Telegram: mark item #7 ('), body)
+    assert.ok(body.includes('Confirmed in Telegram: mark item #7 ('), body)
     assert.ok(body.endsWith(') as done. If the CLI refuses because of linked open work, tell me and do not force.'), body)
     const at = body.indexOf('mark item #7 (') + 'mark item #7 ('.length
     const title = body.slice(at, body.lastIndexOf(') as done'))
     assert.ok(!/[\n\r`*()[\]<>]/.test(title), title)
     assert.ok(title.length <= 81, 'clipped')
-    assert.ok(!body.slice(body.indexOf('Owner confirmed')).includes('\n'))
+    assert.ok(!body.slice(body.indexOf('Confirmed in Telegram')).includes('\n'))
   })
 })
 

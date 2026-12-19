@@ -864,11 +864,11 @@ export function checkAnswer(
   return { ok: true, option: reply.label, prompt: dec.question, decisions: q.decisions.length }
 }
 
-/** The message the Orca bot receives: plain, with the item number and the exact option label. */
+/** The message the Orca bot receives: one line, with the item number, a markup-free title and the exact option label. */
 export function answerMessage(detail: TaskDetail, option: string, prompt: string, decisions: number): string {
-  const one = (t: string, max: number) => clip(t, max)
+  const one = (t: string, max: number) => clip(t.replace(/\s+/g, ' ').trim(), max)
   const about = decisions > 1 && prompt ? ` — "${one(prompt, 140)}"` : ''
-  return `Answer to the question on item #${detail.number} (${one(detail.title, 100)})${about}: ${option.replace(/\s+/g, ' ').trim()}. Please record it on the item.`
+  return `Answer to the question on item #${detail.number} (${plainTitle(detail.title, 100)})${about}: ${option.replace(/\s+/g, ' ').trim()}. Please record it on the item.`
 }
 
 /** A title as one line of plain words for the relayed message: no line breaks, markup or quoting characters. */
@@ -878,13 +878,14 @@ function plainTitle(title: string, max: number): string {
 
 /**
  * The message the Orca bot receives for a confirmed Done / Cancel. Fixed English text; only the number and the
- * redacted, clipped, markup-free title vary. The CLI writes only from the bot's own chat, so the bot runs the command.
+ * redacted, clipped, markup-free title vary. It does not claim the owner sent it: the bot sees the real sender's label
+ * and role, and the tapper may be any role with `taskActions`. The CLI writes only from the bot's own chat, so the bot runs the command.
  */
 export function closeMessage(detail: TaskDetail, op: 'done' | 'cancel', redact: (text: string) => string): string {
   const title = plainTitle(redact(detail.title), 80)
   return op === 'done'
-    ? `Owner confirmed in Telegram: mark item #${detail.number} (${title}) as done. If the CLI refuses because of linked open work, tell me and do not force.`
-    : `Owner confirmed in Telegram: cancel item #${detail.number} (${title}). Reason: canceled from Telegram by the owner.`
+    ? `Confirmed in Telegram: mark item #${detail.number} (${title}) as done. If the CLI refuses because of linked open work, tell me and do not force.`
+    : `Confirmed in Telegram: cancel item #${detail.number} (${title}). Reason: canceled from Telegram.`
 }
 
 export function confirmView(
