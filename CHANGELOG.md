@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.21.0](https://github.com/drecchia/orca-telegram-bridge/compare/v0.20.0...v0.21.0) (2026-12-19)
+
+
+### Features
+
+* **tasks:** /tasks command to browse and act on the Orca bot's tasks from Telegram ([824405e](https://github.com/drecchia/orca-telegram-bridge/commit/824405ee9491e19681c7726d7db643f31a12d443))
+* **tasks:** /tasks command to browse the Orca bot's tasks ([87a8bf3](https://github.com/drecchia/orca-telegram-bridge/commit/87a8bf3d747a9d432a2055714a14344e37c9f816))
+* **tasks:** answer a task's question from Telegram ([c67f0a7](https://github.com/drecchia/orca-telegram-bridge/commit/c67f0a7ebbee853858d502378849d644be33ac54))
+* **tasks:** Done and Cancel of open tasks via the bot ([75cecc0](https://github.com/drecchia/orca-telegram-bridge/commit/75cecc0dab7ce8e32da884d019e8cf532017c164))
+* **tasks:** question options list and linked workers in the detail ([b6115ed](https://github.com/drecchia/orca-telegram-bridge/commit/b6115ed37e184f7b8ed0a7bba206d6dbfbfd4030))
+* **tasks:** rich buttons in content and table layouts ([f4019d3](https://github.com/drecchia/orca-telegram-bridge/commit/f4019d3341fb2fce69bf5551b94d1ba7aa2e8741))
+* **tasks:** send /tasks screens as Telegram rich messages ([1320c9f](https://github.com/drecchia/orca-telegram-bridge/commit/1320c9f42e84cb0a386c953db358dd77e82f2919))
+* **tasks:** task detail with an activity timeline ([2b5ed78](https://github.com/drecchia/orca-telegram-bridge/commit/2b5ed78425a917bdf4594ca4a8283c18b99f93cb))
+
+
+### Bug Fixes
+
+* **tasks:** gate relayed answers and Done/Cancel on chat; no false "owner" claim ([e32d033](https://github.com/drecchia/orca-telegram-bridge/commit/e32d033e2cbfb6dd1ad3d2feb5c93aecbadf883b))
+
 ## [0.20.0](https://github.com/drecchia/orca-telegram-bridge/compare/v0.19.0...v0.20.0) (2026-12-12)
 
 
