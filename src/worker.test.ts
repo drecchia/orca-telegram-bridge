@@ -3050,6 +3050,7 @@ test('a 0.4.0 setup becomes "Bridge 1" with its token, settings, chats and offse
       voiceEnabled: false,
       voiceProvider: 'openrouter',
       voiceModel: '',
+      voiceBaseUrl: '',
       hasVoiceKey: false
     })
     assert.equal(view.lastBlockedUserId, '999')
@@ -4690,6 +4691,42 @@ test('the transcript text never reaches the logs, even with debug logging on', a
   })
 })
 
+test('a custom provider needs no key and gets the bridge base URL', async () => {
+  await withVoiceBridge(
+    {
+      config: {
+        voiceEnabled: true,
+        voiceProvider: 'custom',
+        voiceModel: 'phonon-2',
+        voiceBaseUrl: 'http://127.0.0.1:8080/v1'
+      }
+    },
+    async ({ controller, deps, calls }) => {
+      await controller.handleIncomingUpdate(voiceUpdate(1, 'voice'))
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0].provider, 'custom')
+      assert.equal(calls[0].apiKey, '')
+      assert.equal(calls[0].baseUrl, 'http://127.0.0.1:8080/v1')
+      assert.equal(calls[0].model, 'phonon-2')
+      assert.equal(lastBodyLine(deps), '[Voice message, transcribed] turn on the lights')
+    }
+  )
+})
+
+test('a custom provider still sends a saved key when it has one', async () => {
+  await withVoiceBridge(
+    {
+      config: { voiceEnabled: true, voiceProvider: 'custom', voiceModel: '', voiceBaseUrl: 'http://127.0.0.1:8080/v1' },
+      voiceKey: 'local-key'
+    },
+    async ({ controller, calls }) => {
+      await controller.handleIncomingUpdate(voiceUpdate(1, 'voice'))
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0].apiKey, 'local-key')
+    }
+  )
+})
+
 test('voice settings: a save without them keeps them, a new key is stored, the panel sees only hasVoiceKey', async () => {
   await withVoiceBridge({ config: VOICE_ON, voiceKey: VOICE_KEY }, async ({ controller, manager, host }) => {
     assert.equal(controller.view().config.hasVoiceKey, true)
@@ -4714,6 +4751,26 @@ test('a bridge stored without voice options reads them as off, OpenRouter, defau
   await withVoiceBridge({}, async ({ controller }) => {
     const { config } = controller.view()
     assert.deepEqual([config.voiceEnabled, config.voiceProvider, config.voiceModel, config.hasVoiceKey], [false, 'openrouter', '', false])
+    assert.equal(config.voiceBaseUrl, '')
+  })
+})
+
+test('a stored custom provider keeps its base URL; an unknown provider reads as OpenRouter', async () => {
+  await withVoiceBridge(
+    { config: { voiceEnabled: true, voiceProvider: 'custom', voiceModel: 'phonon-2', voiceBaseUrl: 'http://127.0.0.1:8080/v1' } },
+    async ({ controller, manager }) => {
+      const { config } = controller.view()
+      assert.equal(config.voiceProvider, 'custom')
+      assert.equal(config.voiceBaseUrl, 'http://127.0.0.1:8080/v1')
+      // A save that does not touch the URL keeps it.
+      await manager.saveConfig(saveInput(controller, { name: 'Renamed' }))
+      assert.equal(controller.view().config.voiceBaseUrl, 'http://127.0.0.1:8080/v1')
+      await manager.saveConfig(saveInput(controller, { voiceBaseUrl: ' http://localhost:9000/v2 ' }))
+      assert.equal(controller.view().config.voiceBaseUrl, 'http://localhost:9000/v2')
+    }
+  )
+  await withVoiceBridge({ config: { voiceProvider: 'bogus' } }, async ({ controller }) => {
+    assert.equal(controller.view().config.voiceProvider, 'openrouter')
   })
 })
 

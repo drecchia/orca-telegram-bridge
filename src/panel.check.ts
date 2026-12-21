@@ -34,6 +34,7 @@ export default defineCheck({
           voiceEnabled: false,
           voiceProvider: 'openrouter',
           voiceModel: '',
+          voiceBaseUrl: '',
           groupMode: 'addressed'
         }
       ]
@@ -71,6 +72,7 @@ export default defineCheck({
           voiceEnabled: true,
           voiceProvider: 'openai',
           voiceModel: '',
+          voiceBaseUrl: '',
           groupMode: 'all',
           groupAuditNotice: false
         },
@@ -91,6 +93,7 @@ export default defineCheck({
           voiceEnabled: false,
           voiceProvider: 'openrouter',
           voiceModel: '',
+          voiceBaseUrl: '',
           groupMode: 'addressed',
           groupAuditNotice: false
         }

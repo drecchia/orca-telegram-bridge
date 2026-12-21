@@ -38,7 +38,7 @@ export type PanelMessages = {
   permission: Record<RolePermission, string>
   runScope: { all: string; only: string }
   group: Record<GroupKey, { label: string; description: string }>
-  voiceKeyPlaceholder: { openrouter: string; openai: string }
+  voiceKeyPlaceholder: { openrouter: string; openai: string; custom: string }
   exportUnavailable: string
   movedToMember: (moved: number) => string
   newRole: string
@@ -144,8 +144,11 @@ export type PanelMessages = {
   voiceMessages: string
   transcriptionProvider: string
   transcriptionKey: string
+  transcriptionBaseUrl: string
+  transcriptionBaseUrlHint: string
+  customModelPlaceholder: string
   keySavedPlaceholder: string
-  voiceSentTo: (provider: string) => string
+  voiceSentTo: (provider: string, custom?: boolean) => string
   addKeyHint: string
   syncOrca: string
   syncPaused: string
@@ -294,7 +297,11 @@ const en: PanelMessages = {
         "Reads every message to learn from it, as the Orca bot's SOUL.md says. Never answers in the group, not even when called; commands and buttons there do nothing."
     }
   },
-  voiceKeyPlaceholder: { openrouter: 'OpenRouter key sk-or-…', openai: 'OpenAI key sk-…' },
+  voiceKeyPlaceholder: {
+    openrouter: 'OpenRouter key sk-or-…',
+    openai: 'OpenAI key sk-…',
+    custom: 'API key (optional)'
+  },
   exportUnavailable: 'Export needs the Orca desktop app',
   movedToMember: (n) =>
     `${n === 1 ? '1 person or group' : `${n} people or groups`} had a role that is gone and now have Member.`,
@@ -416,9 +423,15 @@ const en: PanelMessages = {
   voiceMessages: 'Voice messages',
   transcriptionProvider: 'Transcription provider',
   transcriptionKey: 'Transcription API key',
+  transcriptionBaseUrl: 'Server base URL',
+  transcriptionBaseUrlHint:
+    'OpenAI-compatible endpoint, e.g. http://127.0.0.1:8080/v1 for audio.cpp. The model below is the ID the server itself lists (see GET /v1/models).',
+  customModelPlaceholder: 'model id from the server (optional)',
   keySavedPlaceholder: '•••• (saved)',
-  voiceSentTo: (provider) =>
-    `Voice messages and audio files are sent to ${provider} to be transcribed, then the text goes to the Orca bot. The provider charges per minute of audio.`,
+  voiceSentTo: (provider, custom) =>
+    custom
+      ? `Voice messages and audio files are sent to ${provider} to be transcribed, then the text goes to the Orca bot.`
+      : `Voice messages and audio files are sent to ${provider} to be transcribed, then the text goes to the Orca bot. The provider charges per minute of audio.`,
   addKeyHint: 'Add an API key, or voice messages get a "not enabled" reply.',
   syncOrca: "Sync the bot's Orca-side answers to Telegram",
   syncPaused: 'Sync is paused while the bot is open to everyone. Choose Only these people and groups to use it.',
@@ -572,7 +585,11 @@ const ptBR: PanelMessages = {
         'Lê todas as mensagens para aprender com elas, como diz o SOUL.md do bot do Orca. Nunca responde no grupo, nem quando chamado; comandos e botões ali não fazem nada.'
     }
   },
-  voiceKeyPlaceholder: { openrouter: 'Chave do OpenRouter sk-or-…', openai: 'Chave da OpenAI sk-…' },
+  voiceKeyPlaceholder: {
+    openrouter: 'Chave do OpenRouter sk-or-…',
+    openai: 'Chave da OpenAI sk-…',
+    custom: 'Chave de API (opcional)'
+  },
   exportUnavailable: 'A exportação precisa do app desktop do Orca',
   movedToMember: (n) =>
     `${n === 1 ? '1 pessoa ou grupo tinha' : `${n} pessoas ou grupos tinham`} um papel que não existe mais e agora ${n === 1 ? 'tem' : 'têm'} Membro.`,
@@ -697,9 +714,15 @@ const ptBR: PanelMessages = {
   voiceMessages: 'Mensagens de voz',
   transcriptionProvider: 'Provedor de transcrição',
   transcriptionKey: 'Chave de API da transcrição',
+  transcriptionBaseUrl: 'URL base do servidor',
+  transcriptionBaseUrlHint:
+    'Endpoint compatível com OpenAI, ex.: http://127.0.0.1:8080/v1 para o audio.cpp. O modelo abaixo é o ID do modelo do próprio servidor (veja GET /v1/models).',
+  customModelPlaceholder: 'ID do modelo do servidor (opcional)',
   keySavedPlaceholder: '•••• (salva)',
-  voiceSentTo: (provider) =>
-    `Mensagens de voz e arquivos de áudio são enviados ao ${provider} para serem transcritos, e depois o texto vai para o bot do Orca. O provedor cobra por minuto de áudio.`,
+  voiceSentTo: (provider, custom) =>
+    custom
+      ? `Mensagens de voz e arquivos de áudio são enviados ao ${provider} para serem transcritos, e depois o texto vai para o bot do Orca.`
+      : `Mensagens de voz e arquivos de áudio são enviados ao ${provider} para serem transcritos, e depois o texto vai para o bot do Orca. O provedor cobra por minuto de áudio.`,
   addKeyHint: 'Adicione uma chave de API, ou as mensagens de voz recebem a resposta "não ativado".',
   syncOrca: 'Sincronizar com o Telegram as respostas do bot no lado do Orca',
   syncPaused:
@@ -854,7 +877,11 @@ const es: PanelMessages = {
         'Lee todos los mensajes para aprender de ellos, como indica el SOUL.md del bot de Orca. Nunca responde en el grupo, ni siquiera cuando lo llaman; los comandos y botones allí no hacen nada.'
     }
   },
-  voiceKeyPlaceholder: { openrouter: 'Clave de OpenRouter sk-or-…', openai: 'Clave de OpenAI sk-…' },
+  voiceKeyPlaceholder: {
+    openrouter: 'Clave de OpenRouter sk-or-…',
+    openai: 'Clave de OpenAI sk-…',
+    custom: 'Clave de API (opcional)'
+  },
   exportUnavailable: 'Exportar requiere la app de escritorio de Orca',
   movedToMember: (n) =>
     `${n === 1 ? '1 persona o grupo tenía' : `${n} personas o grupos tenían`} un rol que ya no existe y ahora ${n === 1 ? 'tiene' : 'tienen'} Miembro.`,
@@ -979,9 +1006,15 @@ const es: PanelMessages = {
   voiceMessages: 'Mensajes de voz',
   transcriptionProvider: 'Proveedor de transcripción',
   transcriptionKey: 'Clave de API de transcripción',
+  transcriptionBaseUrl: 'URL base del servidor',
+  transcriptionBaseUrlHint:
+    'Endpoint compatible con OpenAI, p. ej. http://127.0.0.1:8080/v1 para audio.cpp. El modelo de abajo es el ID del modelo del propio servidor (ver GET /v1/models).',
+  customModelPlaceholder: 'ID del modelo del servidor (opcional)',
   keySavedPlaceholder: '•••• (guardada)',
-  voiceSentTo: (provider) =>
-    `Los mensajes de voz y archivos de audio se envían a ${provider} para transcribirlos, y luego el texto va al bot de Orca. El proveedor cobra por minuto de audio.`,
+  voiceSentTo: (provider, custom) =>
+    custom
+      ? `Los mensajes de voz y archivos de audio se envían a ${provider} para transcribirlos, y luego el texto va al bot de Orca.`
+      : `Los mensajes de voz y archivos de audio se envían a ${provider} para transcribirlos, y luego el texto va al bot de Orca. El proveedor cobra por minuto de audio.`,
   addKeyHint: 'Añade una clave de API, o los mensajes de voz recibirán la respuesta "no activado".',
   syncOrca: 'Sincronizar con Telegram las respuestas del bot en el lado de Orca',
   syncPaused:
@@ -1128,7 +1161,11 @@ const zhCN: PanelMessages = {
         '按 Orca 机器人的 SOUL.md 所述，读取每条消息以便学习。绝不在群里回答，即使被呼叫也不会;那里的命令和按钮都不起作用。'
     }
   },
-  voiceKeyPlaceholder: { openrouter: 'OpenRouter 密钥 sk-or-…', openai: 'OpenAI 密钥 sk-…' },
+  voiceKeyPlaceholder: {
+    openrouter: 'OpenRouter 密钥 sk-or-…',
+    openai: 'OpenAI 密钥 sk-…',
+    custom: 'API 密钥（可选）'
+  },
   exportUnavailable: '导出需要 Orca 桌面应用',
   movedToMember: (n) => `${n} 个人或群组的角色已不存在，现在改为“成员”。`,
   newRole: '新角色',
@@ -1242,9 +1279,15 @@ const zhCN: PanelMessages = {
   voiceMessages: '语音消息',
   transcriptionProvider: '转写服务商',
   transcriptionKey: '转写 API 密钥',
+  transcriptionBaseUrl: '服务器基础 URL',
+  transcriptionBaseUrlHint:
+    '兼容 OpenAI 的端点，例如 audio.cpp 的 http://127.0.0.1:8080/v1。下面的模型是服务器自己的模型 ID（见 GET /v1/models）。',
+  customModelPlaceholder: '服务器的模型 ID（可选）',
   keySavedPlaceholder: '•••• (已保存)',
-  voiceSentTo: (provider) =>
-    `语音消息和音频文件会发送到 ${provider} 进行转写，然后文字交给 Orca 机器人。服务商按音频分钟数收费。`,
+  voiceSentTo: (provider, custom) =>
+    custom
+      ? `语音消息和音频文件会发送到 ${provider} 进行转写，然后文字交给 Orca 机器人。`
+      : `语音消息和音频文件会发送到 ${provider} 进行转写，然后文字交给 Orca 机器人。服务商按音频分钟数收费。`,
   addKeyHint: '请添加 API 密钥，否则语音消息会收到“未启用”的回复。',
   syncOrca: '把 Bot 在 Orca 端的回答同步到 Telegram',
   syncPaused: '机器人对所有人开放时，同步会暂停。选择“仅限这些人和群组”后才能使用。',

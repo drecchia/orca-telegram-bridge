@@ -95,6 +95,7 @@ function makeBridge(id: string, overrides: BridgeOverrides = {}): BridgeView {
       voiceEnabled: false,
       voiceProvider: 'openrouter',
       voiceModel: '',
+      voiceBaseUrl: '',
       hasVoiceKey: false,
       ...config
     }
@@ -575,7 +576,8 @@ test('Save sends the edited bridge id and never the on/off state or a name; it p
       groupAuditNotice: false,
       voiceEnabled: false,
       voiceProvider: 'openrouter',
-      voiceModel: ''
+      voiceModel: '',
+      voiceBaseUrl: ''
     }
   ])
   assert.deepEqual(view.errors, [])
@@ -759,6 +761,7 @@ function savingHost(state: BridgeState, saved: SaveConfigInput[]) {
           voiceEnabled: input.voiceEnabled ?? bridge.config.voiceEnabled,
           voiceProvider: input.voiceProvider ?? bridge.config.voiceProvider,
           voiceModel: input.voiceModel ?? bridge.config.voiceModel,
+          voiceBaseUrl: input.voiceBaseUrl ?? bridge.config.voiceBaseUrl,
           hasVoiceKey: bridge.config.hasVoiceKey || Boolean(input.voiceApiKey)
         }
         return state
@@ -843,6 +846,26 @@ test('the key placeholder says saved when a voice key is stored', async () => {
   await openEditor(view, 'b1')
   assert.equal(view.find({ label: 'Transcription API key' })!.props.placeholder, '•••• (saved)')
   assert.equal(view.find({ text: /Add an API key/ }), null)
+  await view.unmount()
+})
+
+test('the custom provider shows a base URL field, hides the key hint, and saves the URL', async () => {
+  const saved: SaveConfigInput[] = []
+  const state = makeState({
+    bridges: [makeBridge('b1', { config: { voiceEnabled: true, voiceProvider: 'custom', voiceBaseUrl: 'http://127.0.0.1:8080/v1' } })]
+  })
+  const view = await mount(panel, { host: savingHost(state, saved) })
+  await openEditor(view, 'b1')
+  assert.equal(view.valueOf({ label: 'Server base URL' }), 'http://127.0.0.1:8080/v1')
+  // A local server may need no key: no "add a key" hint for custom.
+  assert.equal(view.find({ text: /Add an API key/ }), null)
+  assert.ok(view.find({ text: /sent to Custom endpoint to be transcribed/ }))
+  await openAdvanced(view)
+  assert.equal(view.find({ label: 'Transcription model' })!.props.placeholder, 'model id from the server (optional)')
+  await view.type({ label: 'Server base URL' }, ' http://localhost:9000/v2 ', { replace: true })
+  await view.press({ text: 'Save' })
+  assert.equal(saved[0].voiceProvider, 'custom')
+  assert.equal(saved[0].voiceBaseUrl, 'http://localhost:9000/v2')
   await view.unmount()
 })
 

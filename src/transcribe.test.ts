@@ -93,6 +93,44 @@ test('an OpenRouter request goes to its own path with the chosen model', async (
   })
 })
 
+test('a custom server gets the request at its own base URL, version path kept, no key needed', async () => {
+  await withServer(200, '{"text":"local words"}', async (origin, seen) => {
+    const text = await transcribeAudio(
+      params(`${origin}/v1`, { provider: 'custom', model: 'phonon-2', apiKey: '', fileName: 'voice.wav', mimeType: 'audio/wav' })
+    )
+    assert.equal(text, 'local words')
+    assert.equal(seen[0].path, '/v1/audio/transcriptions')
+    assert.equal(seen[0].auth, '')
+    assert.equal(field(seen[0].body, 'model'), 'phonon-2')
+    assert.equal(field(seen[0].body, 'response_format'), 'json')
+  })
+})
+
+test('a custom server with no model posts no model field; a bare host posts to /audio/transcriptions', async () => {
+  await withServer(200, '{"text":"ok"}', async (origin, seen) => {
+    await transcribeAudio(params(`${origin}/`, { provider: 'custom', model: '', apiKey: '' }))
+    assert.equal(seen[0].path, '/audio/transcriptions')
+    assert.equal(field(seen[0].body, 'model'), undefined)
+    assert.equal(seen[0].auth, '')
+  })
+  // A custom server that does want a key still gets the Bearer header.
+  await withServer(200, '{"text":"ok"}', async (origin, seen) => {
+    await transcribeAudio(params(`${origin}/v1/`, { provider: 'custom', model: 'm', apiKey: KEY }))
+    assert.equal(seen[0].path, '/v1/audio/transcriptions')
+    assert.equal(seen[0].auth, `Bearer ${KEY}`)
+  })
+})
+
+test('a custom provider without a usable URL rejects before any request', async () => {
+  for (const baseUrl of [undefined, '', 'not a url', 'ftp://127.0.0.1/x']) {
+    const err = await rejection(
+      transcribeAudio(params('http://127.0.0.1:9', { provider: 'custom', baseUrl, apiKey: '' }))
+    )
+    assert.ok(err instanceof TranscriptionError, `not a TranscriptionError for ${baseUrl}`)
+    if (err instanceof TranscriptionError) assert.equal(err.status, 0)
+  }
+})
+
 test('a 401 becomes a TranscriptionError with status 401, the provider reason and no key', async () => {
   const body = JSON.stringify({ error: { message: `Incorrect API key provided: ${KEY}` } })
   await withServer(401, body, async (baseUrl) => {

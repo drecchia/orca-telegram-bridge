@@ -76,7 +76,8 @@ import type {
   FocusedBot,
   LogScope,
   SaveConfigInput,
-  TestConnectionResult
+  TestConnectionResult,
+  VoiceProvider
 } from './protocol'
 import {
   defaultRoles,
@@ -659,6 +660,10 @@ function voiceSecretKey(bridgeId: string): string {
   return `voiceKey.${bridgeId}`
 }
 
+function normalizeVoiceProvider(value: unknown): VoiceProvider {
+  return value === 'openai' || value === 'custom' ? value : 'openrouter'
+}
+
 const BRIDGE_ID_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789'
 
 function newBridgeId(taken: Set<string>): string {
@@ -724,8 +729,9 @@ function readStoredBridge(raw: Record<string, unknown>, id: string, fallbackName
           : 'mentioned',
     learnBatchHours: clampBatchHours(raw.learnBatchHours),
     voiceEnabled: typeof raw.voiceEnabled === 'boolean' ? raw.voiceEnabled : false,
-    voiceProvider: raw.voiceProvider === 'openai' ? 'openai' : 'openrouter',
-    voiceModel: text(raw.voiceModel)
+    voiceProvider: normalizeVoiceProvider(raw.voiceProvider),
+    voiceModel: text(raw.voiceModel),
+    voiceBaseUrl: text(raw.voiceBaseUrl)
   }
   if (beforeRoles) storedBeforeRoles.add(stored)
   return stored
@@ -1186,9 +1192,9 @@ export class BridgeRuntime {
       learnBatchHours:
         input.learnBatchHours === undefined ? prev.learnBatchHours : clampBatchHours(input.learnBatchHours),
       voiceEnabled: input.voiceEnabled ?? prev.voiceEnabled,
-      voiceProvider:
-        input.voiceProvider === undefined ? prev.voiceProvider : input.voiceProvider === 'openai' ? 'openai' : 'openrouter',
+      voiceProvider: input.voiceProvider === undefined ? prev.voiceProvider : normalizeVoiceProvider(input.voiceProvider),
       voiceModel: input.voiceModel === undefined ? prev.voiceModel : input.voiceModel.trim(),
+      voiceBaseUrl: input.voiceBaseUrl === undefined ? prev.voiceBaseUrl : input.voiceBaseUrl.trim(),
       hasVoiceKey: Boolean(this.cachedVoiceKey)
     }
     await this.manager.saveBridges()
@@ -2695,8 +2701,10 @@ export class BridgeRuntime {
     const token = await this.readToken()
     if (!token) return
     const tgChatId = String(msg.chat.id)
+    // A custom server may need no key (local audio.cpp): only the fixed providers require one.
+    const provider = this.config.voiceProvider
     const apiKey = this.config.voiceEnabled ? await this.readVoiceKey() : null
-    if (!apiKey) {
+    if (!this.config.voiceEnabled || (!apiKey && provider !== 'custom')) {
       await this.appendLog(
         'debug',
         'bridge',
@@ -2708,7 +2716,6 @@ export class BridgeRuntime {
       return
     }
 
-    const provider = this.config.voiceProvider
     const model = this.config.voiceModel || DEFAULT_VOICE_MODELS[provider]
     const startedAt = Date.now()
     let bytes = voice.file_size ?? 0
@@ -2747,13 +2754,14 @@ export class BridgeRuntime {
           await this.transcribe({
             provider,
             model: this.config.voiceModel,
-            apiKey,
+            apiKey: apiKey ?? '',
             audio,
             fileName,
             mimeType: voice.mime_type || (voiceNote ? 'audio/ogg' : 'application/octet-stream'),
             proxyUrl: this.config.proxyUrl,
             timeoutMs: TRANSCRIBE_TIMEOUT_MS,
-            signal
+            signal,
+            baseUrl: provider === 'custom' ? this.config.voiceBaseUrl : undefined
           })
         ).trim()
         if (!transcript) {

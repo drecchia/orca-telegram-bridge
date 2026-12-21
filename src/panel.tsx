@@ -144,6 +144,7 @@ const groupAuditNoticeDraft = atom(false)
 const voiceEnabledDraft = atom(false)
 const voiceProviderDraft = atom<VoiceProvider>('openrouter')
 const voiceModelDraft = atom('')
+const voiceBaseUrlDraft = atom('')
 const voiceKeyDraft = atom('')
 const busy = atom(false)
 const feedback = atom<{ tone: 'success' | 'danger' | 'accent'; text: string } | null>(null)
@@ -222,15 +223,19 @@ function groupBehavior(allowGroups: boolean, groupMode: GroupMode, groupReply: G
 }
 const VOICE_PROVIDER_OPTIONS: Array<{ value: VoiceProvider; label: string }> = [
   { value: 'openrouter', label: 'OpenRouter' },
-  { value: 'openai', label: 'OpenAI' }
+  { value: 'openai', label: 'OpenAI' },
+  { value: 'custom', label: 'Custom (OpenAI-compatible)' }
 ]
 const VOICE_PROVIDER_LABEL: Record<VoiceProvider, string> = {
   openrouter: 'OpenRouter',
-  openai: 'OpenAI'
+  openai: 'OpenAI',
+  custom: 'Custom endpoint'
 }
 const VOICE_DEFAULT_MODEL: Record<VoiceProvider, string> = {
   openrouter: 'openai/whisper-large-v3',
-  openai: 'gpt-transcribe'
+  openai: 'gpt-transcribe',
+  // A custom server names its own model; the field stays a placeholder hint instead.
+  custom: ''
 }
 
 function clip(text: string): string {
@@ -365,6 +370,7 @@ function hydrateForm(state: BridgeState, force = false): void {
   set(voiceEnabledDraft, bridge.config.voiceEnabled)
   set(voiceProviderDraft, bridge.config.voiceProvider)
   set(voiceModelDraft, bridge.config.voiceModel)
+  set(voiceBaseUrlDraft, bridge.config.voiceBaseUrl)
   set(hydratedFor, id)
   set(formDirty, false)
 }
@@ -529,6 +535,7 @@ async function saveConfig(bridge: BridgeView, orcaBot: string): Promise<void> {
       voiceEnabled: read(voiceEnabledDraft),
       voiceProvider: read(voiceProviderDraft),
       voiceModel: read(voiceModelDraft).trim(),
+      voiceBaseUrl: read(voiceBaseUrlDraft).trim(),
       ...(cleanToken ? { botToken: cleanToken } : {}),
       ...(cleanVoiceKey ? { voiceApiKey: cleanVoiceKey } : {})
     }
@@ -886,7 +893,11 @@ function bridgeCard(bridge: BridgeView, botName: string, isBusy: boolean) {
         <Text muted size="xs">
           {!bridge.config.voiceEnabled
             ? msg.voiceOff
-            : msg.voiceOn(VOICE_PROVIDER_LABEL[bridge.config.voiceProvider], bridge.config.hasVoiceKey)}
+            : msg.voiceOn(
+                VOICE_PROVIDER_LABEL[bridge.config.voiceProvider],
+                // A custom server may need no key; only then is "no API key" worth showing.
+                bridge.config.hasVoiceKey || bridge.config.voiceProvider === 'custom'
+              )}
         </Text>
         {bridge.lastError && (
           <Callout tone="danger" title={msg.connectionError} icon="error">
@@ -1416,6 +1427,19 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
                 options={VOICE_PROVIDER_OPTIONS}
                 onChange={(v) => edit(voiceProviderDraft, v as VoiceProvider)}
               />
+              {voiceProvider === 'custom' && (
+                <Stack gap="xs">
+                  <Input
+                    label={msg.transcriptionBaseUrl}
+                    value={read(voiceBaseUrlDraft)}
+                    placeholder="http://127.0.0.1:8080/v1"
+                    onChange={(v) => edit(voiceBaseUrlDraft, v)}
+                  />
+                  <Text muted size="xs">
+                    {msg.transcriptionBaseUrlHint}
+                  </Text>
+                </Stack>
+              )}
               <Input
                 label={msg.transcriptionKey}
                 type="password"
@@ -1426,9 +1450,9 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
                 onChange={(v) => edit(voiceKeyDraft, v)}
               />
               <Text muted size="xs">
-                {msg.voiceSentTo(VOICE_PROVIDER_LABEL[voiceProvider])}
+                {msg.voiceSentTo(VOICE_PROVIDER_LABEL[voiceProvider], voiceProvider === 'custom')}
               </Text>
-              {!bridge.config.hasVoiceKey && !read(voiceKeyDraft).trim() && (
+              {voiceProvider !== 'custom' && !bridge.config.hasVoiceKey && !read(voiceKeyDraft).trim() && (
                 <Text muted size="xs">
                   {msg.addKeyHint}
                 </Text>
@@ -1475,7 +1499,11 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
               <Input
                 label={msg.transcriptionModel}
                 value={read(voiceModelDraft)}
-                placeholder={VOICE_DEFAULT_MODEL[voiceProvider]}
+                placeholder={
+                  voiceProvider === 'custom'
+                    ? msg.customModelPlaceholder
+                    : VOICE_DEFAULT_MODEL[voiceProvider]
+                }
                 onChange={(v) => edit(voiceModelDraft, v)}
               />
             )}
