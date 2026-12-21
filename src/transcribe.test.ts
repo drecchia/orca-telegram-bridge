@@ -1,7 +1,7 @@
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { assert, test } from 'orca/testing'
-import { transcribeAudio, TranscriptionError, type TranscribeParams } from './transcribe'
+import { isAudioFormatError, transcribeAudio, TranscriptionError, type TranscribeParams } from './transcribe'
 
 type Seen = { path: string; auth: string; contentType: string; body: string }
 
@@ -129,6 +129,17 @@ test('a custom provider without a usable URL rejects before any request', async 
     assert.ok(err instanceof TranscriptionError, `not a TranscriptionError for ${baseUrl}`)
     if (err instanceof TranscriptionError) assert.equal(err.status, 0)
   }
+})
+
+test('isAudioFormatError spots codec rejections, not other failures', () => {
+  assert.equal(isAudioFormatError(new TranscriptionError('x error 415: Unsupported Media Type', 415)), true)
+  assert.equal(isAudioFormatError(new TranscriptionError('x error 400: only WAV files are supported', 400)), true)
+  assert.equal(isAudioFormatError(new TranscriptionError('x error 422: invalid codec ogg/opus', 422)), true)
+  assert.equal(isAudioFormatError(new TranscriptionError('x error 400: model not found', 400)), false)
+  assert.equal(isAudioFormatError(new TranscriptionError('x error 401: bad key', 401)), false)
+  assert.equal(isAudioFormatError(new TranscriptionError('x error 500: boom', 500)), false)
+  assert.equal(isAudioFormatError(new TranscriptionError('timed out', 0)), false)
+  assert.equal(isAudioFormatError(new Error('415 whatever')), false)
 })
 
 test('a 401 becomes a TranscriptionError with status 401, the provider reason and no key', async () => {

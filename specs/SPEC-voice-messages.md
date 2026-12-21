@@ -12,12 +12,21 @@ and choose its own provider, model and API key.
 - A bridge with **Voice messages** on transcribes an incoming `voice` (OGG/Opus) or `audio`
   (mp3, m4a, ogg, wav, flac, webm…) message, then dispatches the text like a typed message,
   prefixed `[Voice message, transcribed]` (a caption, when present, comes first).
-- Provider endpoints, both OpenAI-compatible `POST …/audio/transcriptions` (multipart, `file` + `model`,
-  `response_format=json`), both accept `ogg` as sent by Telegram:
+- Provider endpoints, all OpenAI-compatible `POST …/audio/transcriptions` (multipart, `file` + `model`,
+  `response_format=json`):
   - OpenRouter: `https://openrouter.ai/api/v1/audio/transcriptions`, default model `openai/whisper-large-v3`.
   - OpenAI: `https://api.openai.com/v1/audio/transcriptions`, default model `gpt-transcribe`
     (`whisper-1` shuts down 2027-02-26).
+  - Custom: any OpenAI-compatible server at the bridge's `voiceBaseUrl` (OpenAI-SDK style `…/v1`),
+    e.g. a local audio.cpp `audiocpp_server` on `http://127.0.0.1:8080/v1`. The API key is optional
+    (no `Authorization` header when empty) and the model is the server's own id (no `model` field
+    when empty). Plain `http://` is allowed for localhost servers.
   - No language hint is sent (auto-detect; the two APIs name the field differently).
+- "OpenAI-compatible" fixes the endpoint shape, not the codecs: OpenAI and OpenRouter accept `ogg`
+  as sent by Telegram, but servers like audio.cpp without its `audio_decode` frontend want WAV.
+  The file goes as sent first; a format rejection (HTTP 415, or a 400/422 about format/codec)
+  retries once as 16 kHz mono WAV made by ffmpeg (`voice-transcode.ts`, a soft dependency), and
+  the bridge sends WAV from then on. Without ffmpeg the sender gets the conversion error.
 - The bridge's HTTP proxy, when set, is used for the transcription call too.
 - Voice off, or on without an API key: the sender gets a short localized reply that voice
   messages are not enabled for this bot; nothing reaches the Orca bot.
@@ -29,10 +38,10 @@ and choose its own provider, model and API key.
 - Access rules, group rules and the per-chat queue apply exactly as for text.
 
 ## API / Interface
-- `BridgeConfig`: `voiceEnabled`, `voiceProvider: 'openrouter' | 'openai'`, `voiceModel` (''
-  = provider default), `hasVoiceKey`.
-- `SaveConfigInput`: optional `voiceEnabled`, `voiceProvider`, `voiceModel`, `voiceApiKey`
-  (empty keeps the saved key), `clearVoiceKey`.
+- `BridgeConfig`: `voiceEnabled`, `voiceProvider: 'openrouter' | 'openai' | 'custom'`, `voiceModel` (''
+  = provider default), `voiceBaseUrl` (custom only), `hasVoiceKey`.
+- `SaveConfigInput`: optional `voiceEnabled`, `voiceProvider`, `voiceModel`, `voiceBaseUrl`,
+  `voiceApiKey` (empty keeps the saved key), `clearVoiceKey`.
 - Defaults for new, migrated and older stored bridges: off, `openrouter`, `''`, no key.
 
 ## Acceptance Criteria
@@ -44,4 +53,5 @@ and choose its own provider, model and API key.
 6. [x] `orca plugin test` (151) and `orca plugin check` pass; tsc shows no new error (12 older type-only errors remain).
 
 ## Out of Scope
-- Video notes, Groq, local servers, transcript echo, text-to-speech replies.
+- Video notes, Groq, transcript echo, text-to-speech replies, a managed local server (the custom
+  provider covers user-run servers; spawning audio.cpp itself is future work).

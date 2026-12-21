@@ -122,10 +122,13 @@ import {
 } from './telegram-api'
 import {
   DEFAULT_VOICE_MODELS,
+  isAudioFormatError,
   MAX_TRANSCRIBE_BYTES,
   transcribeAudio,
+  type TranscribeParams,
   type Transcriber
 } from './transcribe'
+import { transcodeToWav, type VoiceTranscoder } from './voice-transcode'
 
 // Each bridge's token is the secret `botToken.<id>`, its voice API key `voiceKey.<id>`; its runtime
 // state lives under `tg.<id>.*`.
@@ -214,6 +217,8 @@ export type BridgeDeps = {
   logFlushMs?: number
   // Speech-to-text for voice messages; tests inject a fake.
   transcribe?: Transcriber
+  // OGG/etc to WAV for servers that take WAV only (ffmpeg); tests inject a fake.
+  transcode?: VoiceTranscoder
   // The working line's delay and edit interval, and how long a failure's buttons work (tests).
   workingLineAfterMs?: number
   workingLineEveryMs?: number
@@ -948,6 +953,9 @@ export class BridgeRuntime {
   private cachedVoiceKey: string | null = null
   // deps.transcribe (or the real one), traced like the Telegram and CLI calls.
   private readonly transcribe: Transcriber
+  private readonly voiceTranscode: VoiceTranscoder
+  // Learned from the first format rejection: this server takes WAV, not what Telegram sent.
+  private voiceNeedsWav = false
   private commandsRegistered = false
   // The user/group ids whose own command menu is set (stored as commandScopes), and those whose menu
   // Telegram refused (it knows no chat with a person until they write to the bot).
@@ -1014,6 +1022,9 @@ export class BridgeRuntime {
       traceCall(tracer, 'bridge', 'transcribe', () => transcribe(params), () =>
         `${params.provider} ${params.model || DEFAULT_VOICE_MODELS[params.provider]}, ${params.audio.length} bytes`
       )
+    const voiceTranscode = manager.deps.transcode ?? transcodeToWav
+    this.voiceTranscode = (audio, fileName, signal) =>
+      traceCall(tracer, 'bridge', 'ffmpeg', () => voiceTranscode(audio, fileName, signal), () => 'WAV')
   }
 
   async init(): Promise<void> {
@@ -2750,20 +2761,19 @@ export class BridgeRuntime {
         const fileName = voiceNote
           ? 'voice.ogg'
           : voice.file_name || `audio${path.extname(fileMeta.file_path) || '.ogg'}`
-        transcript = (
-          await this.transcribe({
-            provider,
-            model: this.config.voiceModel,
-            apiKey: apiKey ?? '',
-            audio,
-            fileName,
-            mimeType: voice.mime_type || (voiceNote ? 'audio/ogg' : 'application/octet-stream'),
-            proxyUrl: this.config.proxyUrl,
-            timeoutMs: TRANSCRIBE_TIMEOUT_MS,
-            signal,
-            baseUrl: provider === 'custom' ? this.config.voiceBaseUrl : undefined
-          })
-        ).trim()
+        const params: TranscribeParams = {
+          provider,
+          model: this.config.voiceModel,
+          apiKey: apiKey ?? '',
+          audio,
+          fileName,
+          mimeType: voice.mime_type || (voiceNote ? 'audio/ogg' : 'application/octet-stream'),
+          proxyUrl: this.config.proxyUrl,
+          timeoutMs: TRANSCRIBE_TIMEOUT_MS,
+          signal,
+          baseUrl: provider === 'custom' ? this.config.voiceBaseUrl : undefined
+        }
+        transcript = (await this.transcribeVoiceFile(params)).trim()
         if (!transcript) {
           logReason = 'the transcript is empty'
           replyReason = this.i18n.voiceEmpty
@@ -2807,6 +2817,30 @@ export class BridgeRuntime {
     )
     const text = `${caption ? `${caption}\n` : ''}${VOICE_PREFIX} ${transcript}`
     await this.processAuthorizedMessage(msg, text, null, null, signal, updateId, true, unaddressed)
+  }
+
+  // The file goes as Telegram sent it first. A format rejection means this server takes
+  // WAV (OpenAI's own API accepts OGG, so this mostly hits local audio.cpp/whisper.cpp
+  // style endpoints): convert once with ffmpeg, retry, and send WAV from then on.
+  private async transcribeVoiceFile(params: TranscribeParams): Promise<string> {
+    if (this.voiceNeedsWav) return this.transcribe(await this.asWav(params))
+    try {
+      return await this.transcribe(params)
+    } catch (err) {
+      if (!isAudioFormatError(err)) throw err
+      this.voiceNeedsWav = true
+      await this.appendLog(
+        'info',
+        'bridge',
+        `Transcription server rejected ${params.mimeType} audio; converting to WAV and retrying.`
+      )
+      return this.transcribe(await this.asWav(params))
+    }
+  }
+
+  private async asWav(params: TranscribeParams): Promise<TranscribeParams> {
+    const wav = await this.voiceTranscode(params.audio, params.fileName, params.signal)
+    return { ...params, audio: wav, fileName: 'voice.wav', mimeType: 'audio/wav' }
   }
 
   private async sendTypingAction(token: string, chatId: number): Promise<void> {

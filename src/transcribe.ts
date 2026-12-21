@@ -50,6 +50,20 @@ export type TranscribeParams = {
 
 export type Transcriber = (params: TranscribeParams) => Promise<string>
 
+// True when the server rejected the audio itself rather than the request: 415, or a
+// 400/422 whose reason is about the format, codec or container. "OpenAI-compatible"
+// fixes the endpoint shape, not the codecs: audio.cpp without its audio_decode
+// frontend, whisper.cpp-style servers and some hosted endpoints take WAV only, so the
+// bridge retries those once with a WAV transcode (see voice-transcode.ts).
+export function isAudioFormatError(err: unknown): boolean {
+  if (!(err instanceof TranscriptionError)) return false
+  if (err.status === 415) return true
+  if (err.status !== 400 && err.status !== 422) return false
+  return /wav|wave|pcm|codec|format|container|ogg|opus|mp3|mpeg|m4a|aac|flac|webm|file type|unsupported|invalid audio/i.test(
+    err.message
+  )
+}
+
 function providerUrl(provider: VoiceProvider, baseUrl?: string): URL {
   if (provider === 'custom') {
     // OpenAI-SDK convention: the configured base already carries the version path
