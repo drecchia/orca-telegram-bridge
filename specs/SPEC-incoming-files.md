@@ -53,3 +53,18 @@
 8. **Bounds.** At most 50 albums are held at once (the oldest goes early). A held album is dropped, with an info log line, when polling stops, also when its window ends while polling is stopping (an item that arrives after the stop is not held, also with a log line): its updates were already past the offset.
 
 **Cost:** an album's reply starts about 1 second later than a single file's.
+
+## Addendum: videos, round videos and GIFs
+**Problem:** a video sent normally arrives as `message.video`, a round video as `message.video_note` and a GIF as `message.animation`. The bridge read none of these, so a video without a caption was dropped silently and one with a caption lost the video. (A video sent "as a file" is a `document` and already worked.)
+
+**Behavior:**
+1. **One file.** `incomingFileOf` (src/telegram-api.ts) returns the one file a message carries: the video, the round video, the GIF or the document. All of them follow the rules above: folder, safe name, 24 h cleanup, access and roles, group addressing, albums (also mixed with photos), retry, and an admin's attachment in a group reply.
+2. **GIFs count once.** Telegram sets both `animation` and `document` to the same file; only the document is used. One whose type is `image/gif` stays an image, as before.
+3. **Name.** Telegram's `file_name` when there is one, else `video`, `video_note` or `animation`. A name without an extension gets the one of its MIME type, else `.mp4`.
+4. **Caption.** It is the user's text; none (a round video never has one) gives the usual default request.
+5. **Size.** Over 20 MB: one plain reply and no download. A video or round video gets `videoTooLarge` (4 languages; EN "This video is larger than 20 MB, the most a Telegram bot can download. Send a shorter or smaller video, or a link."); a GIF, or a video sent as a file, gets `fileTooLarge`.
+6. **Unknown size.** The download is tried; when Telegram answers "file is too big", the item (any file, not only a video) gets the same reply instead of a failure with [Try again], and the rest of its album goes on.
+7. **Labels.** Where the Orca bot does not get the file (a reply that does not qualify, a learning mode line) a video shows as `[video: <name>]`, a GIF as `[file: <name>]`.
+8. **Logs.** `video <ext> <bytes> bytes`, never the name.
+
+**Not included:** transcription, frame extraction, and sending videos to Telegram. The Orca bot gets the file only.
