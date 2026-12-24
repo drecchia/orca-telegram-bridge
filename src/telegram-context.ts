@@ -2,7 +2,15 @@
 // and where a forwarded message came from. The Orca bot gets it next to the user's words, so a
 // reply such as "this one" or a forward without a comment still makes sense (issue #29).
 
-import type { TelegramChat, TelegramMessage, TelegramMessageOrigin, TelegramUser } from './telegram-api'
+import {
+  incomingFileOf,
+  type IncomingFile,
+  type TelegramChat,
+  type TelegramExternalReply,
+  type TelegramMessage,
+  type TelegramMessageOrigin,
+  type TelegramUser
+} from './telegram-api'
 
 /** Longest quoted text handed to the Orca bot; Telegram allows 4096 characters in a message. */
 export const MAX_QUOTED_CHARS = 1500
@@ -45,17 +53,17 @@ function originName(origin: TelegramMessageOrigin): string {
   }
 }
 
-function mediaLabel(msg: {
-  photo?: unknown[]
-  document?: { file_name?: string }
-  voice?: unknown
-  audio?: unknown
-}): string {
+function mediaLabel(msg: TelegramMessage | TelegramExternalReply): string {
   if (msg.photo && msg.photo.length > 0) return '[photo]'
   if (msg.voice) return '[voice message]'
   if (msg.audio) return '[audio]'
-  if (msg.document) return `[file: ${msg.document.file_name ?? 'unnamed'}]`
-  return ''
+  const file = incomingFileOf(msg)
+  return file ? fileLabel(file) : ''
+}
+
+/** How a file is named where the Orca bot does not get the file itself. */
+export function fileLabel(file: IncomingFile): string {
+  return `[${file.isVideo ? 'video' : 'file'}: ${file.file_name ?? 'unnamed'}]`
 }
 
 export function clipQuoted(text: string, max = MAX_QUOTED_CHARS): string {

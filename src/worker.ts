@@ -29,7 +29,7 @@ import {
   type OrcaMessageItem,
   withoutQuietMarker
 } from './orca-bridge'
-import { clipQuoted, telegramMessageContext } from './telegram-context'
+import { clipQuoted, fileLabel, telegramMessageContext } from './telegram-context'
 import {
   GROUP_CLI_STATUS,
   answerMessage,
@@ -104,6 +104,8 @@ import {
   splitTelegramMessage,
   MAX_TELEGRAM_DOWNLOAD_BYTES,
   TelegramApiError,
+  incomingFileOf,
+  type IncomingFile,
   type TelegramAudio,
   type TelegramBotCommand,
   type TelegramBotCommandScope,
@@ -112,7 +114,6 @@ import {
   type TelegramChatMemberUpdated,
   type RichSender,
   type TelegramClient,
-  type TelegramDocument,
   type TelegramInlineKeyboardButton,
   type TelegramInlineKeyboardMarkup,
   type TelegramMessage,
@@ -249,15 +250,12 @@ function extractIncomingImage(msg: TelegramMessage): IncomingTelegramImage | nul
     })
     return { fileId: largest.file_id, ext: '.jpg' }
   }
-  if (msg.document && msg.document.mime_type?.toLowerCase().startsWith('image/')) {
-    const docExt = msg.document.file_name
-      ? path.extname(msg.document.file_name).toLowerCase()
-      : ''
-    const ext = ALLOWED_IMAGE_EXTS.has(docExt)
-      ? docExt
-      : IMAGE_EXT_BY_MIME[msg.document.mime_type?.toLowerCase() ?? '']
+  const doc = incomingFileOf(msg)
+  if (doc?.mime_type?.toLowerCase().startsWith('image/')) {
+    const docExt = doc.file_name ? path.extname(doc.file_name).toLowerCase() : ''
+    const ext = ALLOWED_IMAGE_EXTS.has(docExt) ? docExt : IMAGE_EXT_BY_MIME[doc.mime_type.toLowerCase()]
     // Other image types (SVG, HEIC, ...) are refused: saved under a wrong extension the agent cannot read them.
-    return ext ? { fileId: msg.document.file_id, ext } : null
+    return ext ? { fileId: doc.file_id, ext } : null
   }
   return null
 }
@@ -277,10 +275,15 @@ function safeDocumentName(fileName: string | undefined, telegramPath: string): s
   return name.slice(0, 80 - ext.length) + ext
 }
 
-// For the logs: a document's extension and size, never its name.
-function describeDocument(doc: TelegramDocument): string {
+// For the logs: a file's extension and size, never its name.
+function describeFile(doc: IncomingFile): string {
   const ext = path.extname(doc.file_name ?? '').toLowerCase().replace(/[^a-z0-9._-]/g, '_').slice(0, 16)
-  return `document ${ext || '(no extension)'} ${doc.file_size ?? 'unknown'} bytes`
+  return `${doc.isVideo ? 'video' : 'document'} ${ext || '(no extension)'} ${doc.file_size ?? 'unknown'} bytes`
+}
+
+// Telegram's answer to getFile for a file above the bot download limit.
+function isTooBigToDownload(err: unknown): boolean {
+  return err instanceof TelegramApiError && /file is too big/i.test(err.message)
 }
 
 // What one message carries as an incoming image or file, and whether the bridge must refuse it.
@@ -289,21 +292,22 @@ type MessageAttachment = {
   image: IncomingTelegramImage | null
   // An image the bridge cannot send on (SVG, HEIC, ...).
   unsupportedImage: boolean
-  // Any other document, passed on as a file.
-  file: TelegramDocument | null
+  // Any other document, or a video, round video or GIF, passed on as a file.
+  file: IncomingFile | null
   // A file above the 20 MB a Telegram bot can download.
   tooLarge: boolean
 }
 
 function attachmentOf(msg: TelegramMessage): MessageAttachment {
   const image = extractIncomingImage(msg)
-  const unsupportedImage = !image && Boolean(msg.document?.mime_type?.toLowerCase().startsWith('image/'))
-  const file = !image && !unsupportedImage ? (msg.document ?? null) : null
+  const incoming = incomingFileOf(msg)
+  const unsupportedImage = !image && Boolean(incoming?.mime_type?.toLowerCase().startsWith('image/'))
+  const file = !image && !unsupportedImage ? incoming : null
   return { messageId: msg.message_id, image, unsupportedImage, file, tooLarge: (file?.file_size ?? 0) > MAX_TELEGRAM_DOWNLOAD_BYTES }
 }
 
 // The images and files of an album as handed to processAuthorizedMessage, in the order they arrived.
-type AlbumItem = { messageId: number; image: IncomingTelegramImage | null; file: TelegramDocument | null }
+type AlbumItem = { messageId: number; image: IncomingTelegramImage | null; file: IncomingFile | null }
 
 // An album's items arrive as separate updates sharing a media_group_id. They are held this long after
 // the last one (at most ALBUM_MAX_ITEMS, Telegram's own limit) and handled as one message.
@@ -401,9 +405,9 @@ const ADMIN_CACHE_MS = 5 * 60 * 1000
 // At most this many `chat:user` admin answers are kept; the oldest go first.
 const ADMIN_CACHE_MAX = 1000
 
-// Whether a message carries an attachment the bridge can hand over: a photo, document, voice or audio.
+// Whether a message carries an attachment the bridge can hand over: a photo, document, video, GIF, voice or audio.
 function hasMedia(msg: TelegramMessage): boolean {
-  return Boolean(msg.photo?.length || msg.document || msg.voice || msg.audio)
+  return Boolean(msg.photo?.length || incomingFileOf(msg) || msg.voice || msg.audio)
 }
 
 // A voice note (as opposed to an audio file) is Telegram's OGG/Opus recording, sent without a name.
@@ -1424,7 +1428,7 @@ export class BridgeRuntime {
       }
     }
     // The items of an album arrive as separate updates: they are held briefly and handled as one message.
-    if (msg.media_group_id && (msg.photo?.length || msg.document)) return this.holdAlbumItem(update, msg, signal)
+    if (msg.media_group_id && (msg.photo?.length || incomingFileOf(msg))) return this.holdAlbumItem(update, msg, signal)
     // A message sent right after the sender's own album is answered after it: the album goes now.
     for (const [key, held] of [...this.heldAlbums]) {
       const first = held.entries[0].msg
@@ -1485,7 +1489,7 @@ export class BridgeRuntime {
     let image = parts.find((p) => p.image)?.image ?? null
     const unsupportedImage = parts.some((p) => p.unsupportedImage)
     let voice = voices[0]
-    // Any other document (spreadsheet, PDF, archive…) goes to the Orca bot as a file.
+    // Any other document (spreadsheet, PDF, archive…) or video goes to the Orca bot as a file.
     let file = parts.find((p) => p.file)?.file ?? null
     // Telegram lets a bot download 20 MB at most; an unknown size is tried.
     const fileTooLarge = parts.some((p) => p.tooLarge)
@@ -1537,7 +1541,7 @@ export class BridgeRuntime {
     if (!isCommand && !(await this.mayChat(msg))) return null
     // Learning mode sends nothing now: the line waits in the group's file for the next batch.
     if (group && this.learnsInGroups()) {
-      const media = image || unsupportedImage ? '[image]' : voice ? '[voice message]' : file ? `[file: ${file.file_name ?? 'unnamed'}]` : ''
+      const media = image || unsupportedImage ? '[image]' : voice ? '[voice message]' : file ? fileLabel(file) : ''
       // What a line replies to or forwards, in short: the batch is read for context only.
       const context = telegramMessageContext(msg, this.botUserId)
       const pointer = !context
@@ -1634,15 +1638,15 @@ export class BridgeRuntime {
     if (token) await this.safeSendTelegram(token, msg.chat.id, this.i18n.unsupportedImage, msg.message_id)
   }
 
-  private async refuseLargeFile(msg: TelegramMessage, file: TelegramDocument, unaddressed: boolean): Promise<void> {
+  private async refuseLargeFile(msg: TelegramMessage, file: IncomingFile, unaddressed: boolean): Promise<void> {
     await this.appendLog(
       'info',
       'bridge',
-      `Refused ${describeDocument(file)} in message ${msg.message_id}, chat ${msg.chat.id}: over the 20 MB a Telegram bot can download.`
+      `Refused ${describeFile(file)} in message ${msg.message_id}, chat ${msg.chat.id}: over the 20 MB a Telegram bot can download.`
     )
     if (unaddressed) return
     const token = await this.readToken()
-    if (token) await this.safeSendTelegram(token, msg.chat.id, this.i18n.fileTooLarge, msg.message_id)
+    if (token) await this.safeSendTelegram(token, msg.chat.id, file.isVideo ? this.i18n.videoTooLarge : this.i18n.fileTooLarge, msg.message_id)
   }
 
   // Holds an album item until no other arrives for the window, then handles them all as one message.
@@ -2410,7 +2414,7 @@ export class BridgeRuntime {
   private async adminRepliedMedia(
     msg: TelegramMessage
   ): Promise<
-    | { image: IncomingTelegramImage | null; voice: TelegramAudio | null; file: TelegramDocument | null }
+    | { image: IncomingTelegramImage | null; voice: TelegramAudio | null; file: IncomingFile | null }
     | { reason: string; tooLarge?: boolean }
   > {
     const reply = msg.reply_to_message
@@ -2423,7 +2427,7 @@ export class BridgeRuntime {
     if (!hasMedia(reply)) return { reason: 'the replied-to message has no attachment' }
     const { image, unsupportedImage: unsupported, file } = attachmentOf(reply)
     const voice = reply.voice ?? reply.audio ?? null
-    if (((voice ?? reply.document)?.file_size ?? 0) > MAX_TELEGRAM_DOWNLOAD_BYTES) {
+    if (((voice ?? incomingFileOf(reply))?.file_size ?? 0) > MAX_TELEGRAM_DOWNLOAD_BYTES) {
       return { reason: 'the replied-to file is over the 20 MB a Telegram bot can download', tooLarge: true }
     }
     if (!image && !voice && !file) return { reason: 'the replied-to image is in a format the bridge cannot send' }
@@ -2473,8 +2477,8 @@ export class BridgeRuntime {
     msg: TelegramMessage,
     text: string,
     image: IncomingTelegramImage | null,
-    // Any other document, passed on as a file.
-    file: TelegramDocument | null,
+    // Any other document or a video, passed on as a file.
+    file: IncomingFile | null,
     signal: AbortSignal | undefined,
     updateId: number,
     // A transcript is sent as is, even when it starts with '/'.
@@ -2526,7 +2530,7 @@ export class BridgeRuntime {
     const content = [
       text ? `${fromVoice ? 'transcript' : 'text'} ${text.length} chars` : '',
       imageItems.length > 1 ? `${imageItems.length} images` : imageItems.length ? 'image' : '',
-      ...fileItems.map((f) => describeDocument(f.file))
+      ...fileItems.map((f) => describeFile(f.file))
     ].filter(Boolean).join(' + ')
     await this.appendLog('info', 'dispatch', `[TG ${senderLabel} -> ${binding.botName}] ${content}`)
     this.emitState()
@@ -2557,7 +2561,19 @@ export class BridgeRuntime {
         imagePaths.push(await this.downloadTelegramImage(token, item.image, item.messageId, signal))
       }
       for (const item of missingFiles) {
-        files.push(await this.downloadTelegramDocument(token, item.file, item.messageId, signal))
+        try {
+          files.push(await this.downloadTelegramDocument(token, item.file, item.messageId, signal))
+        } catch (err) {
+          // Telegram gave no size, so the limit shows only now: refused like a file known to be too large.
+          if (!isTooBigToDownload(err)) throw err
+          await this.refuseLargeFile({ ...msg, message_id: item.messageId }, item.file, unaddressed)
+          // Out of the album, so [Try again] does not ask for it once more.
+          album?.splice(album.findIndex((i) => i.messageId === item.messageId), 1)
+        }
+      }
+      if (missingFiles.length && !imagePaths.length && !files.length) {
+        await working?.stop()
+        return
       }
 
       const result = await this.dispatchTraced(stats, {
@@ -2984,7 +3000,7 @@ export class BridgeRuntime {
   // apart from the images.
   private async downloadTelegramDocument(
     token: string,
-    doc: TelegramDocument,
+    doc: IncomingFile,
     messageId: number,
     signal: AbortSignal | undefined
   ): Promise<{ path: string; name: string }> {

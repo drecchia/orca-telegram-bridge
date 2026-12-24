@@ -6849,6 +6849,249 @@ test('the captions of every item of an album are kept, in message id order', asy
   })
 })
 
+// ---- videos, round videos and GIFs ----
+
+const CLIP: TelegramDocument = { file_id: 'vid-1', file_unique_id: 'v1', mime_type: 'video/mp4', file_size: 5000 }
+
+function mediaUpdate(updateId: number, media: Partial<TelegramMessage>): TelegramUpdate {
+  return {
+    update_id: updateId,
+    message: {
+      message_id: 300 + updateId,
+      from: { id: 555, is_bot: false, first_name: 'Member' },
+      chat: { id: 555, type: 'private' },
+      date: 1000,
+      ...media
+    }
+  }
+}
+
+function countDownloads(deps: ReturnType<typeof makeMockDeps>): string[] {
+  const asked: string[] = []
+  const getFile = deps.telegram.getFile
+  deps.telegram.getFile = async (token, fileId, options) => {
+    asked.push(fileId)
+    return getFile(token, fileId, options)
+  }
+  return asked
+}
+
+test('a video reaches the Orca bot as one saved file, with its caption as the text', async () => {
+  await withAccess('555', async (controller, deps, manager) => {
+    const asked = countDownloads(deps)
+    await within(
+      controller.handleIncomingUpdate(mediaUpdate(1, { video: { ...CLIP, file_name: '../my beach.mov' }, caption: 'what happens here?' })),
+      'video'
+    )
+    assert.equal(deps.sentToBots.length, 1)
+    assert.equal(lastBodyLine(deps), 'what happens here?')
+    const saved = lastFileLine(deps)
+    assert.equal(saved.name, '../my beach.mov')
+    assert.equal(path.basename(path.dirname(saved.savedPath)), 'files')
+    assert.match(path.basename(saved.savedPath), /^tg-\d+-301-[a-z0-9]*-\.\._my_beach\.mov$/)
+    assert.equal(await fs.readFile(saved.savedPath, 'utf8'), 'fake-image-bytes')
+    await fs.rm(saved.savedPath)
+    assert.deepEqual(asked, ['vid-1'])
+    const logs = manager.getState().logs
+    assert.ok(logs.some((e) => e.message.endsWith('] text 18 chars + video .mov 5000 bytes')))
+    assert.equal(JSON.stringify(logs).includes('beach'), false)
+  })
+})
+
+test('a video, a round video or a GIF without a name gets one that fits, and the default request', async () => {
+  const bare: TelegramDocument = { file_id: 'n', file_unique_id: 'n', file_size: 10 }
+  const cases: [Partial<TelegramMessage>, string][] = [
+    [{ video: CLIP }, 'video.mp4'],
+    [{ video: { ...CLIP, mime_type: 'video/quicktime' } }, 'video.mov'],
+    [{ video: { ...CLIP, file_name: 'clip' } }, 'clip.mp4'],
+    [{ video_note: bare }, 'video_note.mp4'],
+    [{ animation: bare }, 'animation.mp4']
+  ]
+  await withAccess('555', async (controller, deps) => {
+    for (const [i, [media, name]] of cases.entries()) {
+      await within(controller.handleIncomingUpdate(mediaUpdate(i + 1, media)), name)
+      assert.equal(deps.sentToBots.length, i + 1)
+      assert.deepEqual(fileLines(deps), [name])
+      assert.ok(lastFileLine(deps).savedPath.endsWith(`-${name}`))
+      assert.equal(lastBodyLine(deps), 'Please open the attached file(s) above and respond.')
+      await fs.rm(lastFileLine(deps).savedPath)
+    }
+  })
+})
+
+test('a GIF, which has both animation and document, is handled once', async () => {
+  await withAccess('555', async (controller, deps) => {
+    const asked = countDownloads(deps)
+    const gif = { ...CLIP, file_id: 'gif-1', file_name: 'cat.mp4' }
+    await within(controller.handleIncomingUpdate(mediaUpdate(1, { animation: gif, document: gif })), 'GIF')
+    assert.equal(deps.sentToBots.length, 1)
+    assert.deepEqual(fileLines(deps), ['cat.mp4'])
+    assert.deepEqual(asked, ['gif-1'])
+    assert.equal(deps.sentMessages.length, 1)
+
+    // A real .gif goes on as an image, as before, and not as a file too.
+    const real = { ...CLIP, file_id: 'gif-2', file_name: 'cat.gif', mime_type: 'image/gif' }
+    await within(controller.handleIncomingUpdate(mediaUpdate(2, { animation: real, document: real })), 'real GIF')
+    assert.equal(deps.sentToBots.length, 2)
+    assert.match(deps.sentToBots[1].body, /Attached Telegram image/)
+    assert.deepEqual(fileLines(deps), [])
+    assert.deepEqual(asked, ['gif-1', 'gif-2'])
+  })
+})
+
+test('a video sent as a file still arrives as a document', async () => {
+  await withAccess('555', async (controller, deps, manager) => {
+    await within(controller.handleIncomingUpdate(mediaUpdate(1, { document: { ...CLIP, file_name: 'raw.mp4' } })), 'video document')
+    assert.deepEqual(fileLines(deps), ['raw.mp4'])
+    assert.ok(manager.getState().logs.some((e) => e.message.endsWith('] document .mp4 5000 bytes')))
+  })
+})
+
+test('a video over 20 MB gets one plain line about the video, in every language, and is not downloaded', async () => {
+  const languages = ['en', 'pt-BR', 'es', 'zh-CN'] as const
+  assert.equal(new Set(languages.map((l) => t(l).videoTooLarge)).size, languages.length)
+  await withAccess('555', async (controller, deps, manager) => {
+    const asked = countDownloads(deps)
+    const big = { ...CLIP, file_size: 20 * 1024 * 1024 + 1 }
+    await within(controller.handleIncomingUpdate(mediaUpdate(1, { video: big, caption: 'watch this' })), 'big video')
+    await within(controller.handleIncomingUpdate(mediaUpdate(2, { video_note: big })), 'big round video')
+    await within(controller.handleIncomingUpdate(mediaUpdate(3, { animation: big, document: big })), 'big GIF')
+    assert.deepEqual(
+      deps.sentMessages.map((m) => m.text),
+      [t('en').videoTooLarge, t('en').videoTooLarge, t('en').fileTooLarge]
+    )
+    assert.equal(deps.sentToBots.length, 0)
+    assert.deepEqual(asked, [])
+    assert.ok(manager.getState().logs.some((e) => e.message.startsWith('Refused video .mp4 20971521 bytes in message 301')))
+
+    // Exactly 20 MB is still tried.
+    await within(controller.handleIncomingUpdate(mediaUpdate(4, { video: { ...CLIP, file_size: 20 * 1024 * 1024 } })), '20 MB video')
+    assert.equal(deps.sentToBots.length, 1)
+  })
+})
+
+test('a video of unknown size that Telegram calls too big gets the same line; the rest of its album goes on', async () => {
+  await withAccess('555', async (controller, deps) => {
+    const getFile = deps.telegram.getFile
+    deps.telegram.getFile = async (token, fileId, options) => {
+      if (fileId === 'huge') throw new TelegramApiError('Bad Request: file is too big', 400)
+      return getFile(token, fileId, options)
+    }
+    const huge: TelegramDocument = { file_id: 'huge', file_unique_id: 'h' }
+    await within(controller.handleIncomingUpdate(mediaUpdate(1, { video: huge })), 'huge video')
+    assert.deepEqual(deps.sentMessages.map((m) => m.text), [t('en').videoTooLarge])
+    assert.equal(deps.sentToBots.length, 0)
+
+    failFirstSend(deps)
+    await allHandled(controller, [
+      mediaUpdate(2, { video: huge, media_group_id: 'V1', caption: 'both' }),
+      mediaUpdate(3, { video: CLIP, media_group_id: 'V1' })
+    ])
+    const refusals = () => deps.sentMessages.filter((m) => m.text === t('en').videoTooLarge)
+    assert.equal(refusals().length, 2)
+    assert.equal(refusals()[1].replyToMessageId, 302)
+    // [Try again] sends the video that was saved and does not refuse the other one again.
+    const retry = buttonsOf(deps.sentMessages.at(-1))[0].callback_data
+    await within(controller.handleIncomingUpdate(buttonUpdate(4, 555, 555, retry)), 'retry')
+    assert.equal(deps.sentToBots.length, 1)
+    assert.deepEqual(fileLines(deps), ['video.mp4'])
+    assert.equal(refusals().length, 2)
+  })
+})
+
+test('an album of videos and photos is one turn; a video over 20 MB is refused on its own', async () => {
+  await withAccess('555', async (controller, deps) => {
+    await allHandled(controller, [
+      mediaUpdate(1, { video: { ...CLIP, file_name: 'one.mp4' }, media_group_id: 'V1' }),
+      photoItem(2, 555, 555, 'V1', 'ph1', 'our trip'),
+      mediaUpdate(3, { video: { ...CLIP, file_size: 30 * 1024 * 1024 }, media_group_id: 'V1' }),
+      mediaUpdate(4, { video: { ...CLIP, file_id: 'vid-4', file_name: 'four.mp4' }, media_group_id: 'V1' })
+    ])
+    assert.equal(deps.sentToBots.length, 1)
+    assert.match(deps.sentToBots[0].body, /Attached Telegram image\(s\) saved locally/)
+    assert.deepEqual(fileLines(deps), ['one.mp4', 'four.mp4'])
+    assert.equal(lastBodyLine(deps), 'our trip')
+    const refusals = deps.sentMessages.filter((m) => m.text === t('en').videoTooLarge)
+    assert.deepEqual(refusals.map((m) => m.replyToMessageId), [303])
+    assert.equal(deps.sentMessages.length, 2)
+  })
+})
+
+test('in a group a video follows the same addressing and access rules as a file', async () => {
+  await withAccess('555', async (controller, deps) => {
+    const send = (id: number, userId: number, extra: Partial<TelegramMessage>) =>
+      within(controller.handleIncomingUpdate(groupUpdate(id, userId, '', { text: undefined, ...extra })), `video ${id}`)
+    const asked = countDownloads(deps)
+    await send(1, 555, { video: CLIP, caption: 'look' })
+    await send(2, 555, { video_note: CLIP })
+    // Addressed, but by a stranger.
+    await send(3, 999, { video: CLIP, caption: '@demo_orca_bot look' })
+    assert.equal(deps.sentToBots.length, 0)
+    assert.deepEqual(asked, [])
+
+    await send(4, 555, { video: CLIP, caption: '@demo_orca_bot what is this?' })
+    assert.equal(deps.sentToBots.length, 1)
+    assert.equal(lastBodyLine(deps), 'what is this?')
+    assert.deepEqual(fileLines(deps), ['video.mp4'])
+
+    // A round video has no caption: a reply to the bot addresses it.
+    await send(5, 555, {
+      video_note: CLIP,
+      reply_to_message: { message_id: 90, from: BOT_USER, chat: { id: GROUP_ID, type: 'supergroup', title: 'Team' }, date: 999 }
+    })
+    assert.equal(deps.sentToBots.length, 2)
+    assert.deepEqual(fileLines(deps), ['video_note.mp4'])
+  })
+})
+
+test("a mention replying to an admin's video hands it over; a member's or an oversized one stays a label", async () => {
+  await withAccess(String(GROUP_ID), async (controller, deps) => {
+    const lookups = makeAdmin(deps, 'administrator')
+    const video = { ...CLIP, file_name: 'demo.mp4' }
+    await controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot', repliedTo({ video })))
+    assert.equal(deps.sentToBots.length, 1)
+    assert.deepEqual(fileLines(deps), ['demo.mp4'])
+
+    await controller.handleIncomingUpdate(
+      groupUpdate(2, 555, '@demo_orca_bot see', repliedTo({ video: { ...video, file_size: 30 * 1024 * 1024 } }))
+    )
+    assert.equal(lookups(), 1)
+    makeAdmin(deps, 'member')
+    await controller.handleIncomingUpdate(
+      groupUpdate(3, 555, '@demo_orca_bot see', repliedTo({ video }, { id: 9, is_bot: false, first_name: 'Guest' }))
+    )
+    assert.equal(deps.sentToBots.length, 3)
+    for (const { body } of deps.sentToBots.slice(1)) {
+      assert.ok(!body.includes(FILES_HEADER), 'no file attached')
+      assert.match(body, /\[video: demo\.mp4\]/)
+    }
+  })
+})
+
+test('[Try again] after a failed send does not download a video again', async () => {
+  await withAccess('555', async (controller, deps) => {
+    failFirstSend(deps)
+    const asked = countDownloads(deps)
+    await within(controller.handleIncomingUpdate(mediaUpdate(1, { video: CLIP, caption: 'watch' })), 'the failed send')
+    const retry = buttonsOf(deps.sentMessages.at(-1))[0].callback_data
+    await within(controller.handleIncomingUpdate(buttonUpdate(2, 555, 555, retry)), 'retry')
+    assert.equal(deps.sentToBots.length, 1)
+    assert.equal(lastBodyLine(deps), 'watch')
+    assert.deepEqual(fileLines(deps), ['video.mp4'])
+    assert.deepEqual(asked, ['vid-1'])
+  })
+})
+
+test("'all' + learn: a video is saved as a mark with its caption and not downloaded", async () => {
+  await withGroupBridge(LEARNING, async (controller, deps, _manager, learnDir) => {
+    const asked = countDownloads(deps)
+    await controller.handleIncomingUpdate(groupUpdate(1, 777888, '', { text: undefined, caption: 'the demo', video: CLIP }))
+    assert.match((await learnFiles(learnDir))[LEARN_FILE], /Member \(777888\): \[video: video\.mp4\] the demo/)
+    assert.deepEqual(asked, [])
+    assert.equal(deps.sentToBots.length, 0)
+  })
+})
+
 // ---- /tasks ----
 
 const taskItem = (number: number, title: string, status: string, extra: Record<string, string> = {}) => ({
