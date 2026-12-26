@@ -1,16 +1,19 @@
-// Speech-to-text for Telegram voice messages. OpenRouter and OpenAI both speak OpenAI's
-// multipart `POST /audio/transcriptions` and answer `{ text }`.
+// Speech-to-text for Telegram voice messages. OpenRouter, OpenAI and any custom
+// OpenAI-compatible server all speak `POST /audio/transcriptions` and answer `{ text }`.
 import http from 'node:http'
 import https from 'node:https'
 import type { VoiceProvider } from './protocol'
 import { createProxyAgent, resolveProxyUrl, trustedCaCertificates } from './telegram-api'
+import { parseVoiceUrl, type VoiceUrlProblem } from './voice-url'
 
 export const DEFAULT_VOICE_MODELS: Record<VoiceProvider, string> = {
   openrouter: 'openai/whisper-large-v3',
-  openai: 'gpt-transcribe'
+  openai: 'gpt-transcribe',
+  // A custom server names its own model; '' leaves the choice to it.
+  custom: ''
 }
 
-const PROVIDER_URLS: Record<VoiceProvider, string> = {
+const PROVIDER_URLS: Record<Exclude<VoiceProvider, 'custom'>, string> = {
   openrouter: 'https://openrouter.ai/api/v1/audio/transcriptions',
   openai: 'https://api.openai.com/v1/audio/transcriptions'
 }
@@ -31,8 +34,9 @@ export class TranscriptionError extends Error {
 
 export type TranscribeParams = {
   provider: VoiceProvider
-  // '' uses the provider's default model.
+  // '' uses the provider's default model (custom: the server's own default or none).
   model: string
+  // '' for a custom server that needs no key; the Authorization header is then omitted.
   apiKey: string
   audio: Buffer
   fileName: string
@@ -40,13 +44,29 @@ export type TranscribeParams = {
   proxyUrl?: string
   timeoutMs: number
   signal?: AbortSignal
-  // Replaces the provider's origin (scheme + host + port), for tests.
+  // 'custom': the API base URL (…/v1), from the bridge's voiceBaseUrl. Other providers:
+  // replaces the provider's origin (scheme + host + port), for tests.
   baseUrl?: string
 }
 
 export type Transcriber = (params: TranscribeParams) => Promise<string>
 
+// These reach the Telegram sender and the URL may hold secrets: they never quote it.
+const CUSTOM_URL_ERRORS: Record<VoiceUrlProblem, string> = {
+  empty: 'Custom transcription server URL is not set',
+  invalid: 'Custom transcription server URL is not a valid http:// or https:// URL',
+  credentials: 'Custom transcription server URL must not contain a user name or password'
+}
+
 function providerUrl(provider: VoiceProvider, baseUrl?: string): URL {
+  if (provider === 'custom') {
+    // OpenAI-SDK convention: the configured base already carries the version path
+    // (http://127.0.0.1:8080/v1), so only /audio/transcriptions is appended.
+    const { url: base, problem } = parseVoiceUrl(baseUrl ?? '')
+    if (problem) throw new TranscriptionError(CUSTOM_URL_ERRORS[problem], 0)
+    const prefix = base.pathname.replace(/\/+$/, '')
+    return new URL(`${prefix}/audio/transcriptions${base.search}`, base.origin)
+  }
   const url = new URL(PROVIDER_URLS[provider])
   if (!baseUrl) return url
   const base = new URL(baseUrl)
@@ -99,8 +119,16 @@ function scrub(text: string, apiKey: string): string {
 export function transcribeAudio(params: TranscribeParams): Promise<string> {
   const { provider, apiKey, timeoutMs, signal } = params
   const model = params.model.trim() || DEFAULT_VOICE_MODELS[provider]
-  const url = providerUrl(provider, params.baseUrl)
-  const fields: Record<string, string> = { model, response_format: 'json' }
+  let url: URL
+  try {
+    url = providerUrl(provider, params.baseUrl)
+  } catch (err) {
+    return Promise.reject(err)
+  }
+  // A custom server with no configured model gets no model field; the fixed providers
+  // always have their default.
+  const fields: Record<string, string> = { response_format: 'json' }
+  if (model) fields.model = model
   const { body, contentType } = multipartBody(fields, {
     field: 'file',
     fileName: params.fileName,
@@ -109,7 +137,7 @@ export function transcribeAudio(params: TranscribeParams): Promise<string> {
   })
   const secure = url.protocol === 'https:'
   const proxyUrl = secure ? resolveProxyUrl(params.proxyUrl) : undefined
-  const label = provider === 'openai' ? 'OpenAI' : 'OpenRouter'
+  const label = provider === 'openai' ? 'OpenAI' : provider === 'custom' ? 'Custom endpoint' : 'OpenRouter'
 
   return new Promise<string>((resolve, reject) => {
     if (signal?.aborted) {
@@ -123,18 +151,21 @@ export function transcribeAudio(params: TranscribeParams): Promise<string> {
       reject(new TranscriptionError(err instanceof Error ? err.message : String(err), 0))
       return
     }
-    // Plain http only for a test server's baseUrl.
+    // Plain http for a custom server on localhost (audio.cpp, whisper.cpp) or a test server's baseUrl.
     const request: typeof https.request = secure ? https.request : http.request
     const req = request(
       {
-        hostname: url.hostname,
+        // Orca's worker runtime looks up "[::1]" as a name, so an IPv6 address goes without brackets;
+        // the proxy's CONNECT target needs them.
+        hostname: agent ? url.hostname : url.hostname.replace(/^\[|\]$/g, ''),
         port: url.port || (secure ? 443 : 80),
         path: `${url.pathname}${url.search}`,
         method: 'POST',
         agent,
         ca: secure ? trustedCaCertificates() : undefined,
         headers: {
-          Authorization: `Bearer ${apiKey}`,
+          // A custom server may need no key at all (local audio.cpp): send no header then.
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
           'Content-Type': contentType,
           'Content-Length': body.length
         }

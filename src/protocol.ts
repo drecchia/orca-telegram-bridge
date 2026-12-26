@@ -52,8 +52,10 @@ export type GroupMode = 'addressed' | 'all'
 // every message to learn from it and never answers in the group, not even when called.
 export type GroupReply = 'mentioned' | 'helpful' | 'learn'
 
-// Where voice messages are transcribed; both speak OpenAI's /audio/transcriptions API.
-export type VoiceProvider = 'openrouter' | 'openai'
+// Where voice messages are transcribed. 'openrouter' and 'openai' are fixed endpoints;
+// 'custom' is any OpenAI-compatible /audio/transcriptions server (audio.cpp, whisper.cpp,
+// fermion serve, LM Studio, ...) at the bridge's voiceBaseUrl.
+export type VoiceProvider = 'openrouter' | 'openai' | 'custom'
 
 // One bridge: one Telegram bot token and the one Orca bot it talks to. Everything here is per bridge.
 export type BridgeConfig = {
@@ -91,8 +93,12 @@ export type BridgeConfig = {
   // Voice messages and audio files are transcribed, then sent to the Orca bot as text.
   voiceEnabled: boolean
   voiceProvider: VoiceProvider
-  // '' = the provider's default model.
+  // '' = the provider's default model. For 'custom' it is the server's model id (e.g. the
+  // name the server lists under GET /v1/models).
   voiceModel: string
+  // API base for 'custom', OpenAI-SDK style: scheme://host[:port]/v1; the bridge posts to
+  // <voiceBaseUrl>/audio/transcriptions. Unused by the fixed providers.
+  voiceBaseUrl: string
   hasVoiceKey: boolean
 }
 
@@ -160,6 +166,7 @@ export type SaveConfigInput = {
   voiceEnabled?: boolean
   voiceProvider?: VoiceProvider
   voiceModel?: string
+  voiceBaseUrl?: string
   // Empty or absent keeps the saved key.
   voiceApiKey?: string
   clearVoiceKey?: boolean

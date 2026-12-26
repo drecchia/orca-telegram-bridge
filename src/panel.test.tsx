@@ -95,6 +95,7 @@ function makeBridge(id: string, overrides: BridgeOverrides = {}): BridgeView {
       voiceEnabled: false,
       voiceProvider: 'openrouter',
       voiceModel: '',
+      voiceBaseUrl: '',
       hasVoiceKey: false,
       ...config
     }
@@ -575,7 +576,8 @@ test('Save sends the edited bridge id and never the on/off state or a name; it p
       groupAuditNotice: false,
       voiceEnabled: false,
       voiceProvider: 'openrouter',
-      voiceModel: ''
+      voiceModel: '',
+      voiceBaseUrl: ''
     }
   ])
   assert.deepEqual(view.errors, [])
@@ -759,6 +761,7 @@ function savingHost(state: BridgeState, saved: SaveConfigInput[]) {
           voiceEnabled: input.voiceEnabled ?? bridge.config.voiceEnabled,
           voiceProvider: input.voiceProvider ?? bridge.config.voiceProvider,
           voiceModel: input.voiceModel ?? bridge.config.voiceModel,
+          voiceBaseUrl: input.voiceBaseUrl ?? bridge.config.voiceBaseUrl,
           hasVoiceKey: bridge.config.hasVoiceKey || Boolean(input.voiceApiKey)
         }
         return state
@@ -843,6 +846,122 @@ test('the key placeholder says saved when a voice key is stored', async () => {
   await openEditor(view, 'b1')
   assert.equal(view.find({ label: 'Transcription API key' })!.props.placeholder, '•••• (saved)')
   assert.equal(view.find({ text: /Add an API key/ }), null)
+  await view.unmount()
+})
+
+test('the custom provider shows a base URL field, hides the key hint, and saves the URL', async () => {
+  const saved: SaveConfigInput[] = []
+  const state = makeState({
+    bridges: [makeBridge('b1', { config: { voiceEnabled: true, voiceProvider: 'custom', voiceBaseUrl: 'http://127.0.0.1:8080/v1' } })]
+  })
+  const view = await mount(panel, { host: savingHost(state, saved) })
+  await openEditor(view, 'b1')
+  assert.equal(view.valueOf({ label: 'Server base URL' }), 'http://127.0.0.1:8080/v1')
+  // A local server may need no key: no "add a key" hint for custom.
+  assert.equal(view.find({ text: /Add an API key/ }), null)
+  assert.ok(view.find({ text: /sent to Custom endpoint to be transcribed/ }))
+  // The model sits next to the URL, not in the closed Advanced section, and only once.
+  assert.equal(view.find({ label: 'Transcription model' })!.props.placeholder, 'model id from the server')
+  assert.ok(view.find({ text: /such as audio\.cpp, require it/ }))
+  await openAdvanced(view)
+  assert.equal(view.findAll({ label: 'Transcription model' }).length, 1)
+  await view.type({ label: 'Server base URL' }, ' http://localhost:9000/v2 ', { replace: true })
+  await view.press({ text: 'Save' })
+  assert.equal(saved[0].voiceProvider, 'custom')
+  assert.equal(saved[0].voiceBaseUrl, 'http://localhost:9000/v2')
+  await view.unmount()
+})
+
+const CUSTOM = { voiceEnabled: true, voiceProvider: 'custom', voiceBaseUrl: 'http://127.0.0.1:8080/v1' } as const
+
+test('a custom server URL that is empty, invalid or has credentials says why and blocks Save while voice is on', async () => {
+  const saved: SaveConfigInput[] = []
+  const state = makeState({ bridges: [makeBridge('b1', { config: { ...CUSTOM, voiceBaseUrl: '' } })] })
+  const view = await mount(panel, { host: savingHost(state, saved) })
+  await openEditor(view, 'b1')
+  const saveDisabled = () => view.find({ type: 'Button', text: 'Save' })!.props.disabled
+  assert.ok(view.find({ text: /Enter the server URL/ }))
+  assert.equal(saveDisabled(), true)
+  for (const [url, reason] of [
+    ['localhost:8080/v1', /not a valid http/],
+    ['ftp://127.0.0.1/v1', /not a valid http/],
+    ['http://bob:pw@127.0.0.1/v1', /Remove the user name and password/]
+  ] as const) {
+    await view.type({ label: 'Server base URL' }, url, { replace: true })
+    assert.ok(view.find({ text: reason }), url)
+    assert.equal(saveDisabled(), true, url)
+  }
+  // With voice off the URL is not used, so it blocks nothing.
+  await view.toggle({ label: 'Voice messages' })
+  assert.equal(saveDisabled(), false)
+  await view.toggle({ label: 'Voice messages' })
+  await view.type({ label: 'Server base URL' }, 'http://127.0.0.1:8080/v1', { replace: true })
+  assert.equal(saveDisabled(), false)
+  await view.unmount()
+})
+
+test('plain http is flagged for another machine, not for this one or for https', async () => {
+  const view = await mount(panel, {
+    host: savingHost(makeState({ bridges: [makeBridge('b1', { config: CUSTOM })] }), [])
+  })
+  await openEditor(view, 'b1')
+  for (const [url, flagged] of [
+    ['http://192.168.0.5:8080/v1', true],
+    ['http://localhost.example.org/v1', true],
+    ['http://127.0.0.1.example.org/v1', true],
+    ['https://voice.example.org/v1', false],
+    ['http://localhost:8080/v1', false],
+    ['http://127.0.0.2/v1', false],
+    ['http://[::1]:8080/v1', false]
+  ] as const) {
+    await view.type({ label: 'Server base URL' }, url, { replace: true })
+    assert.equal(view.find({ text: /travel unencrypted/ }) !== null, flagged, url)
+    assert.equal(view.find({ type: 'Button', text: 'Save' })!.props.disabled, false, url)
+  }
+  await view.unmount()
+})
+
+test('the voice key shows as saved only while the draft still goes where it was saved for', async () => {
+  const view = await mount(panel, {
+    host: savingHost(makeState({ bridges: [makeBridge('b1', { config: { ...CUSTOM, hasVoiceKey: true } })] }), [])
+  })
+  await openEditor(view, 'b1')
+  const placeholder = () => view.find({ label: 'Transcription API key' })!.props.placeholder
+  const dropped = () => view.find({ text: /Saving deletes the saved API key/ }) !== null
+  const url = (value: string) => view.type({ label: 'Server base URL' }, value, { replace: true })
+  assert.deepEqual([placeholder(), dropped()], ['•••• (saved)', false])
+  await url('http://127.0.0.1:8080/other')
+  assert.deepEqual([placeholder(), dropped()], ['•••• (saved)', false])
+  await url('http://127.0.0.1:9090/v1')
+  assert.deepEqual([placeholder(), dropped()], ['API key (optional)', true])
+  await view.type({ label: 'Transcription API key' }, 'new-key')
+  assert.equal(dropped(), false)
+  await view.type({ label: 'Transcription API key' }, '', { replace: true })
+  await url('http://127.0.0.1:8080/v1')
+  await view.select({ label: 'Transcription provider' }, 'openai')
+  assert.deepEqual([placeholder(), dropped()], ['OpenAI key sk-…', true])
+  assert.ok(view.find({ text: /Add an API key/ }))
+  await view.unmount()
+})
+
+test('a model is not carried over to or from the custom provider; going back restores the saved one', async () => {
+  const view = await mount(panel, {
+    host: savingHost(
+      makeState({ bridges: [makeBridge('b1', { config: { voiceEnabled: true, voiceProvider: 'openai', voiceModel: 'whisper-1' } })] }),
+      []
+    )
+  })
+  await openEditor(view, 'b1')
+  await openAdvanced(view)
+  const model = () => view.valueOf({ label: 'Transcription model' })
+  await view.select({ label: 'Transcription provider' }, 'custom')
+  assert.equal(model(), '')
+  await view.type({ label: 'Transcription model' }, 'phonon-2')
+  await view.select({ label: 'Transcription provider' }, 'openrouter')
+  assert.equal(model(), '')
+  await view.select({ label: 'Transcription provider' }, 'custom')
+  await view.select({ label: 'Transcription provider' }, 'openai')
+  assert.equal(model(), 'whisper-1')
   await view.unmount()
 })
 
