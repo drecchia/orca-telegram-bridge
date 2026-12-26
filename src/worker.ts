@@ -281,10 +281,12 @@ function describeFile(doc: IncomingFile): string {
   return `${doc.isVideo ? 'video' : 'document'} ${ext || '(no extension)'} ${doc.file_size ?? 'unknown'} bytes`
 }
 
-// Telegram's answer to getFile for a file above the bot download limit.
+// A file above the bot download limit: Telegram's answer to getFile, or the bridge's own cap (413) while downloading.
 function isTooBigToDownload(err: unknown): boolean {
-  return err instanceof TelegramApiError && /file is too big/i.test(err.message)
+  return err instanceof TelegramApiError && (err.statusCode === 413 || /file is too big/i.test(err.message))
 }
+
+const REPLIED_TOO_LARGE = 'the replied-to file is over the 20 MB a Telegram bot can download'
 
 // What one message carries as an incoming image or file, and whether the bridge must refuse it.
 type MessageAttachment = {
@@ -1563,13 +1565,7 @@ export class BridgeRuntime {
           const replied = await this.adminRepliedMedia(msg)
           if ('reason' in replied) {
             // A file too big to download is worth the owner's notice; the other reasons are routine.
-            await this.appendLog(
-              replied.tooLarge ? 'info' : 'debug',
-              'bridge',
-              text
-                ? `Replied-to attachment of message ${msg.message_id} in group ${tgChatId} stays a label: ${replied.reason}.`
-                : `Ignored bare mention ${msg.message_id} in group ${tgChatId}: the replied-to attachment was not handed over (${replied.reason}).`
-            )
+            await this.logRepliedNotHandedOver(replied.tooLarge ? 'info' : 'debug', msg, text, replied.reason)
             // A bare '@bot' reply whose attachment did not qualify has nothing to send.
             if (!text) return
           } else {
@@ -2428,13 +2424,23 @@ export class BridgeRuntime {
     const { image, unsupportedImage: unsupported, file } = attachmentOf(reply)
     const voice = reply.voice ?? reply.audio ?? null
     if (((voice ?? incomingFileOf(reply))?.file_size ?? 0) > MAX_TELEGRAM_DOWNLOAD_BYTES) {
-      return { reason: 'the replied-to file is over the 20 MB a Telegram bot can download', tooLarge: true }
+      return { reason: REPLIED_TOO_LARGE, tooLarge: true }
     }
     if (!image && !voice && !file) return { reason: 'the replied-to image is in a format the bridge cannot send' }
     if (!(await this.isGroupAdmin(msg.chat.id, reply.from.id))) {
       return { reason: `its sender ${reply.from.id} is not a group admin, or the lookup failed` }
     }
     return { image, voice, file }
+  }
+
+  private async logRepliedNotHandedOver(level: 'info' | 'debug', msg: TelegramMessage, text: string, reason: string): Promise<void> {
+    await this.appendLog(
+      level,
+      'bridge',
+      text
+        ? `Replied-to attachment of message ${msg.message_id} in group ${msg.chat.id} stays a label: ${reason}.`
+        : `Ignored bare mention ${msg.message_id} in group ${msg.chat.id}: the replied-to attachment was not handed over (${reason}).`
+    )
   }
 
   private async isGroupAdmin(chatId: number, userId: number): Promise<boolean> {
@@ -2560,18 +2566,25 @@ export class BridgeRuntime {
       for (const item of missingImages) {
         imagePaths.push(await this.downloadTelegramImage(token, item.image, item.messageId, signal))
       }
+      // The file is the replied-to message's when this message carries none of its own.
+      const fromReply = !album && !incomingFileOf(msg)
       for (const item of missingFiles) {
         try {
           files.push(await this.downloadTelegramDocument(token, item.file, item.messageId, signal))
         } catch (err) {
           // Telegram gave no size, so the limit shows only now: refused like a file known to be too large.
           if (!isTooBigToDownload(err)) throw err
+          if (fromReply) {
+            await this.logRepliedNotHandedOver('info', msg, text, REPLIED_TOO_LARGE)
+            continue
+          }
           await this.refuseLargeFile({ ...msg, message_id: item.messageId }, item.file, unaddressed)
           // Out of the album, so [Try again] does not ask for it once more.
           album?.splice(album.findIndex((i) => i.messageId === item.messageId), 1)
         }
       }
-      if (missingFiles.length && !imagePaths.length && !files.length) {
+      // Nothing left to hand over; a question about a replied-to file still goes out, with its label.
+      if (missingFiles.length && !imagePaths.length && !files.length && !(fromReply && text)) {
         await working?.stop()
         return
       }

@@ -6903,7 +6903,16 @@ test('a video, a round video or a GIF without a name gets one that fits, and the
   const cases: [Partial<TelegramMessage>, string][] = [
     [{ video: CLIP }, 'video.mp4'],
     [{ video: { ...CLIP, mime_type: 'video/quicktime' } }, 'video.mov'],
+    [{ video: { ...CLIP, mime_type: 'video/x-matroska' } }, 'video.mkv'],
+    [{ video: { ...CLIP, mime_type: 'VIDEO/3GPP' } }, 'video.3gp'],
     [{ video: { ...CLIP, file_name: 'clip' } }, 'clip.mp4'],
+    // A number after a dot is not an extension; one with a digit and a letter is.
+    [{ video: { ...CLIP, file_name: 'Lesson-1.5' } }, 'Lesson-1.5.mp4'],
+    [{ video: { ...CLIP, file_name: 'Trip-25.12.2026', mime_type: 'video/quicktime' } }, 'Trip-25.12.2026.mov'],
+    [{ video: { ...CLIP, file_name: 'old.3gp' } }, 'old.3gp'],
+    // A type that names an inherited object key is an unknown type.
+    [{ video: { ...CLIP, mime_type: 'constructor' } }, 'video.mp4'],
+    [{ video: { ...CLIP, mime_type: '__proto__' } }, 'video.mp4'],
     [{ video_note: bare }, 'video_note.mp4'],
     [{ animation: bare }, 'animation.mp4']
   ]
@@ -6999,6 +7008,38 @@ test('a video of unknown size that Telegram calls too big gets the same line; th
   })
 })
 
+test("a download that passes the bridge's own 20 MB cap is refused, not offered again", async () => {
+  await withAccess('555', async (controller, deps) => {
+    deps.telegram.downloadFile = async () => {
+      throw new TelegramApiError('Telegram file exceeds 20 MB limit', 413, false)
+    }
+    await within(controller.handleIncomingUpdate(mediaUpdate(1, { video: { file_id: 'v', file_unique_id: 'v' } })), 'capped video')
+    assert.deepEqual(deps.sentMessages.map((m) => m.text), [t('en').videoTooLarge])
+    assert.deepEqual(buttonsOf(deps.sentMessages[0]), [])
+    assert.equal(deps.sentToBots.length, 0)
+  })
+})
+
+test('the working line goes away when the only file is refused after a slow getFile', async () => {
+  await withWorkingLine(
+    { roleAssignments: { '777888': 'full' } },
+    (deps) => {
+      deps.telegram.getFile = async () => {
+        await eventually(() => deps.sentMessages.length === 1, 'the working line')
+        throw new TelegramApiError('Bad Request: file is too big', 400)
+      }
+    },
+    async (controller, deps) => {
+      const update = textUpdate(1, 777888, '')
+      update.message = { ...update.message!, text: undefined, video: { file_id: 'v', file_unique_id: 'v' } }
+      await within(controller.handleIncomingUpdate(update), 'the refusal')
+      assert.match(deps.sentMessages[0].text, /^⏳ /)
+      assert.deepEqual(deps.sentMessages.slice(1).map((m) => m.text), [t('en').videoTooLarge])
+      assert.deepEqual(deps.deletedMessages, [{ chatId: 777888, messageId: 901 }])
+    }
+  )
+})
+
 test('an album of videos and photos is one turn; a video over 20 MB is refused on its own', async () => {
   await withAccess('555', async (controller, deps) => {
     await allHandled(controller, [
@@ -7065,6 +7106,31 @@ test("a mention replying to an admin's video hands it over; a member's or an ove
       assert.ok(!body.includes(FILES_HEADER), 'no file attached')
       assert.match(body, /\[video: demo\.mp4\]/)
     }
+  })
+})
+
+test("an admin's replied-to video of unknown size that is too big stays a label, and the group gets no refusal", async () => {
+  await withAccess(String(GROUP_ID), async (controller, deps, manager) => {
+    makeAdmin(deps, 'administrator')
+    deps.telegram.getFile = async () => {
+      throw new TelegramApiError('Bad Request: file is too big', 400)
+    }
+    const video: TelegramDocument = { file_id: 'v', file_unique_id: 'v', file_name: 'demo.mp4' }
+    await within(controller.handleIncomingUpdate(groupUpdate(1, 555, '@demo_orca_bot what is this?', repliedTo({ video }))), 'question')
+    assert.equal(deps.sentToBots.length, 1)
+    assert.equal(lastBodyLine(deps), 'what is this?')
+    assert.match(deps.sentToBots[0].body, /\[video: demo\.mp4\]/)
+    assert.ok(!deps.sentToBots[0].body.includes(FILES_HEADER), 'no file attached')
+    assert.deepEqual(deps.sentMessages.map((m) => m.text), ['Reply #1 from Assistant'])
+
+    // A bare mention has no question to send.
+    await within(controller.handleIncomingUpdate(groupUpdate(2, 555, '@demo_orca_bot', repliedTo({ video }))), 'bare mention')
+    assert.equal(deps.sentToBots.length, 1)
+    assert.equal(deps.sentMessages.length, 1)
+    const logs = manager.getState().logs
+    assert.ok(logs.some((e) => e.level === 'info' && /^Replied-to attachment of message 101 .* stays a label: .*over the 20 MB/.test(e.message)))
+    assert.ok(logs.some((e) => e.level === 'info' && /^Ignored bare mention 102 .*over the 20 MB/.test(e.message)))
+    assert.equal(JSON.stringify(logs).includes('demo.mp4'), false)
   })
 })
 

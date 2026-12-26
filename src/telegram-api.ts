@@ -60,8 +60,10 @@ const VIDEO_EXT_BY_MIME: Record<string, string> = {
 // Telegram often sends a video without a name: it gets `fallback`, and an extension its type tells.
 function withVideoName(file: TelegramDocument, fallback: string): TelegramDocument {
   const name = file.file_name || fallback
-  if (/\.[A-Za-z0-9]+$/.test(name)) return { ...file, file_name: name }
-  return { ...file, file_name: name + (VIDEO_EXT_BY_MIME[file.mime_type?.toLowerCase() ?? ''] ?? '.mp4') }
+  // An extension has a letter, so the ".5" of "Lesson 1.5" is not one.
+  if (/\.(?=\d*[a-z])[a-z0-9]+$/i.test(name)) return { ...file, file_name: name }
+  const mime = file.mime_type?.toLowerCase() ?? ''
+  return { ...file, file_name: name + (Object.hasOwn(VIDEO_EXT_BY_MIME, mime) ? VIDEO_EXT_BY_MIME[mime] : '.mp4') }
 }
 
 /** The one file a message carries besides photos and audio, or null. A GIF, which has both `animation` and `document`, counts once. */

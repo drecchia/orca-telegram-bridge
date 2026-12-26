@@ -60,11 +60,11 @@
 **Behavior:**
 1. **One file.** `incomingFileOf` (src/telegram-api.ts) returns the one file a message carries: the video, the round video, the GIF or the document. All of them follow the rules above: folder, safe name, 24 h cleanup, access and roles, group addressing, albums (also mixed with photos), retry, and an admin's attachment in a group reply.
 2. **GIFs count once.** Telegram sets both `animation` and `document` to the same file; only the document is used. One whose type is `image/gif` stays an image, as before.
-3. **Name.** Telegram's `file_name` when there is one, else `video`, `video_note` or `animation`. A name without an extension gets the one of its MIME type, else `.mp4`.
+3. **Name.** Telegram's `file_name` when there is one, else `video`, `video_note` or `animation`. A name without an extension gets the one of its MIME type, else `.mp4`; an extension has at least one letter (`Lesson 1.5` has none).
 4. **Caption.** It is the user's text; none (a round video never has one) gives the usual default request.
-5. **Size.** Over 20 MB: one plain reply and no download. A video or round video gets `videoTooLarge` (4 languages; EN "This video is larger than 20 MB, the most a Telegram bot can download. Send a shorter or smaller video, or a link."); a GIF, or a video sent as a file, gets `fileTooLarge`.
-6. **Unknown size.** The download is tried; when Telegram answers "file is too big", the item (any file, not only a video) gets the same reply instead of a failure with [Try again], and the rest of its album goes on.
+5. **Size.** Over 20 MB: one plain reply and no download. A video or round video gets `videoTooLarge` (4 languages; EN "This video is larger than 20 MB, the most a Telegram bot can download. Send a shorter or smaller video, or a link."); a GIF, or a video sent as a file, gets `fileTooLarge`. A file handled as an image (such as `image/gif`) has no size check, as before.
+6. **Unknown size.** The download is tried; when Telegram answers "file is too big", or the download passes 20 MB, the item (a video or any other file, but not one handled as an image) gets the same reply instead of a failure with [Try again], and the rest of its album goes on. A replied-to file is not refused: see "Oversized replied-to file" above.
 7. **Labels.** Where the Orca bot does not get the file (a reply that does not qualify, a learning mode line) a video shows as `[video: <name>]`, a GIF as `[file: <name>]`.
-8. **Logs.** `video <ext> <bytes> bytes`, never the name.
+8. **Logs.** `video <ext> <bytes> bytes` for a video or round video, `document <ext> <bytes> bytes` for a GIF; never the name.
 
 **Not included:** transcription, frame extraction, and sending videos to Telegram. The Orca bot gets the file only.
