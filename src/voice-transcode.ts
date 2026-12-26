@@ -100,7 +100,7 @@ function runFfmpeg(args: string[], options: WavTranscoderOptions, signal?: Abort
       if (stopReason) return
       settle(
         (err as NodeJS.ErrnoException).code === 'ENOENT'
-          ? new TranscodeError('ffmpeg is not installed or not on PATH; this transcription server needs WAV audio')
+          ? new TranscodeError('ffmpeg is not installed or not on PATH')
           : new TranscodeError('ffmpeg failed to start', hideTempPath(err.message))
       )
     })

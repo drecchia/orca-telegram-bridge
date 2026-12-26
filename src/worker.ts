@@ -122,13 +122,14 @@ import {
 } from './telegram-api'
 import {
   DEFAULT_VOICE_MODELS,
-  isAudioFormatError,
   MAX_TRANSCRIBE_BYTES,
   transcribeAudio,
+  TranscriptionError,
   type TranscribeParams,
   type Transcriber
 } from './transcribe'
 import { transcodeToWav, type VoiceTranscoder } from './voice-transcode'
+import { voiceKeyDestination } from './voice-url'
 
 // Each bridge's token is the secret `botToken.<id>`, its voice API key `voiceKey.<id>`; its runtime
 // state lives under `tg.<id>.*`.
@@ -623,6 +624,10 @@ function maskProxyCredentials(proxyUrl: string): string {
   return proxyUrl.replace(/\/\/[^/@]*@/, '//<redacted>@')
 }
 
+function isWavFile(audio: Buffer): boolean {
+  return audio.toString('latin1', 0, 4) === 'RIFF' && audio.toString('latin1', 8, 12) === 'WAVE'
+}
+
 // Origin and path only: a server URL can carry credentials or a key in its query.
 function urlWithoutSecrets(raw: string): string {
   if (!raw) return ''
@@ -966,8 +971,6 @@ export class BridgeRuntime {
   // deps.transcribe (or the real one), traced like the Telegram and CLI calls.
   private readonly transcribe: Transcriber
   private readonly voiceTranscode: VoiceTranscoder
-  // Learned from the first format rejection: this server takes WAV, not what Telegram sent.
-  private voiceNeedsWav = false
   private commandsRegistered = false
   // The user/group ids whose own command menu is set (stored as commandScopes), and those whose menu
   // Telegram refused (it knows no chat with a person until they write to the bot).
@@ -1158,6 +1161,15 @@ export class BridgeRuntime {
     const prev = { ...this.config }
     const prevToken = this.cachedToken
     const prevVoiceKey = this.cachedVoiceKey
+    const voiceProvider =
+      input.voiceProvider === undefined ? prev.voiceProvider : normalizeVoiceProvider(input.voiceProvider)
+    const voiceBaseUrl = input.voiceBaseUrl === undefined ? prev.voiceBaseUrl : input.voiceBaseUrl.trim()
+    const dropVoiceKey =
+      !input.voiceApiKey?.trim() &&
+      voiceKeyDestination(prev.voiceProvider, prev.voiceBaseUrl) !== voiceKeyDestination(voiceProvider, voiceBaseUrl)
+    // The key was typed for the old destination. A failed delete fails the save: were the key to stay
+    // stored, the new destination would get it.
+    if (dropVoiceKey) await this.orca.secrets.delete(voiceSecretKey(this.id))
     if (input.clearToken) {
       try {
         await this.orca.secrets.delete(bridgeSecretKey(this.id))
@@ -1182,6 +1194,8 @@ export class BridgeRuntime {
       await this.orca.secrets.set(voiceSecretKey(this.id), cleanKey)
       if (cleanKey !== this.cachedVoiceKey) this.retireVoiceKey()
       this.cachedVoiceKey = cleanKey
+    } else if (dropVoiceKey) {
+      this.retireVoiceKey()
     }
 
     const replyLanguage =
@@ -1215,9 +1229,9 @@ export class BridgeRuntime {
       learnBatchHours:
         input.learnBatchHours === undefined ? prev.learnBatchHours : clampBatchHours(input.learnBatchHours),
       voiceEnabled: input.voiceEnabled ?? prev.voiceEnabled,
-      voiceProvider: input.voiceProvider === undefined ? prev.voiceProvider : normalizeVoiceProvider(input.voiceProvider),
+      voiceProvider,
       voiceModel: input.voiceModel === undefined ? prev.voiceModel : input.voiceModel.trim(),
-      voiceBaseUrl: input.voiceBaseUrl === undefined ? prev.voiceBaseUrl : input.voiceBaseUrl.trim(),
+      voiceBaseUrl,
       hasVoiceKey: Boolean(this.cachedVoiceKey)
     }
     await this.manager.saveBridges()
@@ -2728,22 +2742,25 @@ export class BridgeRuntime {
     const token = await this.readToken()
     if (!token) return
     const tgChatId = String(msg.chat.id)
+    if (this.config.voiceEnabled && !this.cachedVoiceKey) await this.readVoiceKey()
+    // Taken together, with no await in between: a save during the download must not send the old key
+    // or model to the new server. saveConfigNow replaces them together too.
+    const { voiceEnabled, voiceProvider: provider, voiceModel, voiceBaseUrl } = this.config
+    const apiKey = this.cachedVoiceKey
     // A custom server may need no key (local audio.cpp): only the fixed providers require one.
-    const provider = this.config.voiceProvider
-    const apiKey = this.config.voiceEnabled ? await this.readVoiceKey() : null
-    if (!this.config.voiceEnabled || (!apiKey && provider !== 'custom')) {
+    if (!voiceEnabled || (!apiKey && provider !== 'custom')) {
       await this.appendLog(
         'debug',
         'bridge',
         `Voice message ${msg.message_id} in chat ${tgChatId} not transcribed: voice messages are ${
-          this.config.voiceEnabled ? 'on but have no API key' : 'off'
+          voiceEnabled ? 'on but have no API key' : 'off'
         }.`
       )
       if (!unaddressed) await this.safeSendTelegram(token, msg.chat.id, this.i18n.voiceDisabled, msg.message_id)
       return
     }
 
-    const model = this.config.voiceModel || DEFAULT_VOICE_MODELS[provider]
+    const model = voiceModel || DEFAULT_VOICE_MODELS[provider]
     const startedAt = Date.now()
     let bytes = voice.file_size ?? 0
     let transcript = ''
@@ -2779,7 +2796,7 @@ export class BridgeRuntime {
           : voice.file_name || `audio${path.extname(fileMeta.file_path) || '.ogg'}`
         const params: TranscribeParams = {
           provider,
-          model: this.config.voiceModel,
+          model: voiceModel,
           apiKey: apiKey ?? '',
           audio,
           fileName,
@@ -2787,7 +2804,7 @@ export class BridgeRuntime {
           proxyUrl: this.config.proxyUrl,
           timeoutMs: TRANSCRIBE_TIMEOUT_MS,
           signal,
-          baseUrl: provider === 'custom' ? this.config.voiceBaseUrl : undefined
+          baseUrl: provider === 'custom' ? voiceBaseUrl : undefined
         }
         transcript = (await this.transcribeVoiceFile(params)).trim()
         if (!transcript) {
@@ -2835,28 +2852,30 @@ export class BridgeRuntime {
     await this.processAuthorizedMessage(msg, text, null, null, signal, updateId, true, unaddressed)
   }
 
-  // The file goes as Telegram sent it first. A format rejection means this server takes
-  // WAV (OpenAI's own API accepts OGG, so this mostly hits local audio.cpp/whisper.cpp
-  // style endpoints): convert once with ffmpeg, retry, and send WAV from then on.
+  // A custom server may take WAV only, and nothing in the API says so up front: when it refuses the
+  // file as Telegram sent it, the file goes once more as WAV. OpenAI and OpenRouter take it as sent.
   private async transcribeVoiceFile(params: TranscribeParams): Promise<string> {
-    if (this.voiceNeedsWav) return this.transcribe(await this.asWav(params))
     try {
       return await this.transcribe(params)
     } catch (err) {
-      if (!isAudioFormatError(err)) throw err
-      this.voiceNeedsWav = true
+      const refused = err instanceof TranscriptionError && [400, 415, 422].includes(err.status)
+      if (params.provider !== 'custom' || !refused || isWavFile(params.audio)) throw err
       await this.appendLog(
         'info',
         'bridge',
-        `Transcription server rejected ${params.mimeType} audio; converting to WAV and retrying.`
+        `Transcription server refused the ${params.mimeType} file (${err.message}); converting it to WAV and retrying once.`
       )
-      return this.transcribe(await this.asWav(params))
+      let wav: Buffer
+      try {
+        wav = await this.voiceTranscode(params.audio, params.fileName, params.signal)
+      } catch (cause) {
+        // The server's own reason stays first: it may not have been about the format at all.
+        const hint = cause instanceof Error ? cause.message : String(cause)
+        const both = new TranscriptionError(`${truncateText(err.message, 110)} (as WAV: ${hint})`, err.status)
+        throw Object.assign(both, { cause })
+      }
+      return this.transcribe({ ...params, audio: wav, fileName: 'voice.wav', mimeType: 'audio/wav' })
     }
-  }
-
-  private async asWav(params: TranscribeParams): Promise<TranscribeParams> {
-    const wav = await this.voiceTranscode(params.audio, params.fileName, params.signal)
-    return { ...params, audio: wav, fileName: 'voice.wav', mimeType: 'audio/wav' }
   }
 
   private async sendTypingAction(token: string, chatId: number): Promise<void> {
@@ -4912,8 +4931,11 @@ export class BridgeRuntime {
   }
 
   private async readVoiceKey(): Promise<string | null> {
+    const { config } = this
     try {
       const value = (await this.orca.secrets.get(voiceSecretKey(this.id)))?.trim() || null
+      // A save during the read already set the key that belongs to the new config.
+      if (this.config !== config) return this.cachedVoiceKey
       if (value !== this.cachedVoiceKey) this.retireVoiceKey()
       this.cachedVoiceKey = value
       this.config.hasVoiceKey = Boolean(value)

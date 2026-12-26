@@ -4,6 +4,7 @@ import http from 'node:http'
 import https from 'node:https'
 import type { VoiceProvider } from './protocol'
 import { createProxyAgent, resolveProxyUrl, trustedCaCertificates } from './telegram-api'
+import { parseVoiceUrl, type VoiceUrlProblem } from './voice-url'
 
 export const DEFAULT_VOICE_MODELS: Record<VoiceProvider, string> = {
   openrouter: 'openai/whisper-large-v3',
@@ -50,38 +51,19 @@ export type TranscribeParams = {
 
 export type Transcriber = (params: TranscribeParams) => Promise<string>
 
-// True when the server rejected the audio itself rather than the request: 415, or a
-// 400/422 whose reason is about the format, codec or container. "OpenAI-compatible"
-// fixes the endpoint shape, not the codecs: audio.cpp without its audio_decode
-// frontend, whisper.cpp-style servers and some hosted endpoints take WAV only, so the
-// bridge retries those once with a WAV transcode (see voice-transcode.ts).
-export function isAudioFormatError(err: unknown): boolean {
-  if (!(err instanceof TranscriptionError)) return false
-  if (err.status === 415) return true
-  if (err.status !== 400 && err.status !== 422) return false
-  return /wav|wave|pcm|codec|format|container|ogg|opus|mp3|mpeg|m4a|aac|flac|webm|file type|unsupported|invalid audio/i.test(
-    err.message
-  )
+// These reach the Telegram sender and the URL may hold secrets: they never quote it.
+const CUSTOM_URL_ERRORS: Record<VoiceUrlProblem, string> = {
+  empty: 'Custom transcription server URL is not set',
+  invalid: 'Custom transcription server URL is not a valid http:// or https:// URL',
+  credentials: 'Custom transcription server URL must not contain a user name or password'
 }
 
 function providerUrl(provider: VoiceProvider, baseUrl?: string): URL {
   if (provider === 'custom') {
     // OpenAI-SDK convention: the configured base already carries the version path
     // (http://127.0.0.1:8080/v1), so only /audio/transcriptions is appended.
-    // The URL may hold secrets and these errors reach the Telegram sender: never quote it.
-    if (!baseUrl?.trim()) throw new TranscriptionError('Custom transcription has no server URL', 0)
-    let base: URL
-    try {
-      base = new URL(baseUrl.trim())
-    } catch {
-      throw new TranscriptionError('Custom transcription server URL is not a valid URL', 0)
-    }
-    if (base.protocol !== 'https:' && base.protocol !== 'http:') {
-      throw new TranscriptionError('Custom transcription server URL must start with http:// or https://', 0)
-    }
-    if (base.username || base.password) {
-      throw new TranscriptionError('Custom transcription server URL must not contain a user name or password', 0)
-    }
+    const { url: base, problem } = parseVoiceUrl(baseUrl ?? '')
+    if (problem) throw new TranscriptionError(CUSTOM_URL_ERRORS[problem], 0)
     const prefix = base.pathname.replace(/\/+$/, '')
     return new URL(`${prefix}/audio/transcriptions${base.search}`, base.origin)
   }

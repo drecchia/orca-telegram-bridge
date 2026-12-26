@@ -35,7 +35,7 @@ import {
 } from './telegram-api'
 import * as main from './worker'
 import type { BridgeDeps, BridgeManager, BridgeRuntime } from './worker'
-import { TranscriptionError, type TranscribeParams } from './transcribe'
+import { transcribeAudio, TranscriptionError, type TranscribeParams } from './transcribe'
 import { TranscodeError, type VoiceTranscoder } from './voice-transcode'
 
 function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; orcaCli: Partial<OrcaCliRunner> }> = {}) {
@@ -4734,77 +4734,248 @@ test('a custom provider still sends a saved key when it has one', async () => {
   )
 })
 
-test('a server that wants WAV gets one ffmpeg transcode, then WAV from then on', async () => {
-  const wav = Buffer.from('RIFF-fake-wav-bytes')
-  const transcodes: { audio: Buffer; fileName: string }[] = []
-  const wantsWav = (p: TranscribeParams) => {
-    if (p.mimeType !== 'audio/wav') throw new TranscriptionError('Custom endpoint error 415: Unsupported Media Type', 415)
-    return Promise.resolve('turn on the lights')
+const CUSTOM_VOICE = { voiceEnabled: true, voiceProvider: 'custom', voiceModel: '', voiceBaseUrl: 'http://127.0.0.1:8080/v1' }
+const WAV = Buffer.from('RIFF\0\0\0\0WAVE-fake')
+
+test('a custom server that refuses the file gets it once more as WAV, for each note on its own', async () => {
+  for (const status of [400, 415, 422]) {
+    let wavOnly = true
+    const transcodes: string[] = []
+    await withVoiceBridge(
+      {
+        config: CUSTOM_VOICE,
+        transcribe: async (p) => {
+          if (wavOnly && p.mimeType !== 'audio/wav') throw new TranscriptionError(`Custom endpoint error ${status}: failed to read audio data`, status)
+          return 'turn on the lights'
+        },
+        transcode: async (_audio, fileName) => {
+          transcodes.push(fileName)
+          return WAV
+        }
+      },
+      async ({ controller, deps, calls }) => {
+        await controller.handleIncomingUpdate(voiceUpdate(1, 'voice'))
+        assert.deepEqual(calls.map((c) => [c.fileName, c.mimeType]), [['voice.ogg', 'audio/ogg'], ['voice.wav', 'audio/wav']])
+        assert.ok(calls[1].audio.equals(WAV))
+        assert.deepEqual(transcodes, ['voice.ogg'])
+        assert.equal(lastBodyLine(deps), '[Voice message, transcribed] turn on the lights')
+        // Nothing is remembered: the next note goes as sent, and this time it is accepted.
+        wavOnly = false
+        await controller.handleIncomingUpdate(voiceUpdate(2, 'voice'))
+        assert.equal(calls.length, 3)
+        assert.equal(calls[2].fileName, 'voice.ogg')
+        assert.equal(transcodes.length, 1)
+      }
+    )
   }
+})
+
+test('a file refused also as WAV is not tried a third time, and the next good one works', async () => {
+  let bad = true
   await withVoiceBridge(
     {
-      config: { voiceEnabled: true, voiceProvider: 'custom', voiceModel: '', voiceBaseUrl: 'http://127.0.0.1:8080/v1' },
-      transcribe: wantsWav,
-      transcode: async (audio, fileName) => {
-        transcodes.push({ audio, fileName })
-        return wav
-      }
+      config: CUSTOM_VOICE,
+      transcribe: async () => {
+        if (bad) throw new TranscriptionError('Custom endpoint error 400: broken audio', 400)
+        return 'turn on the lights'
+      },
+      transcode: async () => WAV
     },
     async ({ controller, deps, calls }) => {
       await controller.handleIncomingUpdate(voiceUpdate(1, 'voice'))
-      // OGG went first and was refused; the WAV retry carried the transcript.
       assert.equal(calls.length, 2)
-      assert.equal(calls[0].fileName, 'voice.ogg')
-      assert.equal(calls[0].mimeType, 'audio/ogg')
-      assert.equal(calls[1].fileName, 'voice.wav')
-      assert.equal(calls[1].mimeType, 'audio/wav')
-      assert.ok(calls[1].audio.equals(wav))
-      assert.equal(transcodes.length, 1)
-      assert.equal(transcodes[0].fileName, 'voice.ogg')
-      assert.equal(lastBodyLine(deps), '[Voice message, transcribed] turn on the lights')
-
-      // The bridge remembers: the next note goes out as WAV without a refused attempt.
+      assert.match(deps.sentMessages.at(-1)?.text ?? '', /broken audio/)
+      bad = false
       await controller.handleIncomingUpdate(voiceUpdate(2, 'voice'))
       assert.equal(calls.length, 3)
-      assert.equal(calls[2].fileName, 'voice.wav')
-      assert.equal(transcodes.length, 2)
+      assert.equal(calls[2].mimeType, 'audio/ogg')
+      assert.equal(lastBodyLine(deps), '[Voice message, transcribed] turn on the lights')
     }
   )
 })
 
-test('a format rejection with no working ffmpeg answers with the reason and retries nothing else', async () => {
-  let transcodes = 0
+test('when the conversion fails the sender gets the reason of the server first, then the ffmpeg one', async () => {
   await withVoiceBridge(
     {
-      config: VOICE_ON,
-      voiceKey: VOICE_KEY,
+      config: CUSTOM_VOICE,
       transcribe: async () => {
-        throw new TranscriptionError('OpenAI error 400: Invalid file format, only WAV is supported', 400)
+        throw new TranscriptionError(`Custom endpoint error 400: model is required ${'x'.repeat(300)}`, 400)
       },
       transcode: async () => {
-        transcodes++
-        throw new Error('ffmpeg is not installed or not on PATH; this transcription server needs WAV audio')
+        throw new TranscodeError('ffmpeg is not installed or not on PATH')
       }
     },
     async ({ controller, deps, calls }) => {
       await controller.handleIncomingUpdate(voiceUpdate(1, 'voice'))
       assert.equal(calls.length, 1)
-      assert.equal(transcodes, 1)
       assert.equal(deps.sentToBots.length, 0)
       const reply = deps.sentMessages.at(-1)?.text ?? ''
-      assert.match(reply, /^Could not transcribe the voice message: /)
-      assert.match(reply, /ffmpeg is not installed/)
+      assert.match(reply, /error 400: model is required/)
+      assert.match(reply, /\(as WAV: ffmpeg is not installed or not on PATH\)$/)
     }
   )
+})
+
+test('nothing is converted for OpenAI, OpenRouter, other errors, or a file that is WAV already', async () => {
+  const refused = new TranscriptionError('error 415: Unsupported Media Type', 415)
+  const cases: { config: Record<string, JsonValue>; error: Error; audio?: Buffer }[] = [
+    { config: VOICE_ON, error: refused },
+    { config: { ...VOICE_ON, voiceProvider: 'openrouter' }, error: refused },
+    ...[401, 404, 413, 429, 500, 0].map((status) => ({
+      config: CUSTOM_VOICE,
+      error: new TranscriptionError('unsupported audio format', status)
+    })),
+    { config: CUSTOM_VOICE, error: refused, audio: WAV }
+  ]
+  for (const { config, error, audio } of cases) {
+    let transcodes = 0
+    await withVoiceBridge(
+      {
+        config,
+        voiceKey: VOICE_KEY,
+        transcribe: async () => {
+          throw error
+        },
+        transcode: async () => {
+          transcodes++
+          return WAV
+        }
+      },
+      async ({ controller, deps, calls }) => {
+        if (audio) deps.telegram.downloadFile = async () => audio
+        await controller.handleIncomingUpdate(voiceUpdate(1, 'voice'))
+        assert.equal(calls.length, 1)
+        assert.equal(transcodes, 0, `${config.voiceProvider} ${error.message}`)
+      }
+    )
+  }
+})
+
+test('a save that changes where the voice key would go deletes it, unless it brings a new one', async () => {
+  const A = { voiceProvider: 'custom', voiceBaseUrl: 'http://127.0.0.1:8080/v1' } as const
+  const cases: { from: Record<string, JsonValue>; to: Partial<SaveConfigInput>; after: string | undefined }[] = [
+    { from: { voiceProvider: 'openai' }, to: A, after: undefined },
+    { from: { voiceProvider: 'openrouter' }, to: A, after: undefined },
+    { from: A, to: { voiceProvider: 'openai' }, after: undefined },
+    { from: A, to: { voiceBaseUrl: 'http://127.0.0.1:9090/v1' }, after: undefined },
+    { from: A, to: { voiceBaseUrl: 'https://127.0.0.1:8080/v1' }, after: undefined },
+    { from: { voiceProvider: 'openai' }, to: { ...A, voiceApiKey: 'new-key' }, after: 'new-key' },
+    { from: A, to: { voiceBaseUrl: 'http://127.0.0.1:8080/v2' }, after: VOICE_KEY },
+    { from: A, to: { voiceEnabled: false }, after: VOICE_KEY },
+    // As on main.
+    { from: { voiceProvider: 'openai' }, to: { voiceProvider: 'openrouter' }, after: VOICE_KEY }
+  ]
+  for (const { from, to, after } of cases) {
+    const label = JSON.stringify([from, to])
+    await withVoiceBridge({ config: { voiceEnabled: true, ...from }, voiceKey: VOICE_KEY }, async ({ controller, manager, host }) => {
+      await manager.saveConfig(saveInput(controller, to))
+      assert.equal(host.data().secrets['voiceKey.b-voice001'], after, label)
+      assert.equal(controller.view().config.hasVoiceKey, after !== undefined, label)
+      // A dropped key may still show up in a late error: it stays redacted.
+      assert.equal(manager.redact(`key ${VOICE_KEY}`).includes(VOICE_KEY), false, label)
+    })
+  }
+})
+
+test('a save during the download does not mix the old key with the new server', async () => {
+  const downloading = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  await withVoiceBridge(
+    { config: { ...CUSTOM_VOICE, voiceModel: 'old-model' }, voiceKey: VOICE_KEY },
+    async ({ controller, manager, deps, calls }) => {
+      const download = deps.telegram.downloadFile
+      deps.telegram.downloadFile = async (...args) => {
+        downloading.resolve()
+        await release.promise
+        return download(...args)
+      }
+      const note = controller.handleIncomingUpdate(voiceUpdate(1, 'voice'))
+      await within(downloading.promise, 'the download')
+      await manager.saveConfig(
+        saveInput(controller, { voiceBaseUrl: 'http://127.0.0.1:9090/v1', voiceModel: 'new-model', voiceApiKey: 'new-key' })
+      )
+      release.resolve()
+      await note
+      await controller.handleIncomingUpdate(voiceUpdate(2, 'voice'))
+      assert.deepEqual(
+        calls.map((c) => [c.baseUrl, c.apiKey, c.model]),
+        [
+          ['http://127.0.0.1:8080/v1', VOICE_KEY, 'old-model'],
+          ['http://127.0.0.1:9090/v1', 'new-key', 'new-model']
+        ]
+      )
+    }
+  )
+})
+
+type Secrets = { get(key: string): Promise<string | undefined>; delete(key: string): Promise<void> }
+
+// Replaces some of the secret calls this bridge makes; the host object itself is frozen.
+function patchSecrets(controller: BridgeRuntime, patch: Partial<Secrets>): void {
+  const view = controller as unknown as { orca: { secrets: Secrets } }
+  view.orca = { ...view.orca, secrets: { ...view.orca.secrets, ...patch } }
+}
+
+test('when the old voice key cannot be deleted the save fails and the old destination stays', async () => {
+  await withVoiceBridge({ config: VOICE_ON, voiceKey: VOICE_KEY }, async ({ controller, manager }) => {
+    patchSecrets(controller, {
+      delete: async () => {
+        throw new Error('keychain locked')
+      }
+    })
+    await assert.rejects(manager.saveConfig(saveInput(controller, { voiceProvider: 'custom' })), /keychain locked/)
+    assert.equal(controller.view().config.voiceProvider, 'openai')
+    assert.equal(controller.view().config.hasVoiceKey, true)
+  })
+})
+
+test('a key read that a save overtakes does not bring the old key back', async () => {
+  await withVoiceBridge({ config: VOICE_ON }, async ({ controller, manager, calls }) => {
+    const reading = Promise.withResolvers<void>()
+    const answer = Promise.withResolvers<string>()
+    patchSecrets(controller, {
+      get: (key) => {
+        if (!key.startsWith('voiceKey.')) return Promise.resolve(REAL_TOKEN)
+        reading.resolve()
+        return answer.promise
+      }
+    })
+    const note = controller.handleIncomingUpdate(voiceUpdate(1, 'voice'))
+    await within(reading.promise, 'the key read')
+    await manager.saveConfig(
+      saveInput(controller, { voiceProvider: 'custom', voiceBaseUrl: 'http://127.0.0.1:8080/v1', voiceModel: '' })
+    )
+    answer.resolve(VOICE_KEY)
+    await note
+    assert.deepEqual(calls.map((c) => [c.provider, c.apiKey]), [['custom', '']])
+  })
+})
+
+test('a stored custom provider with an unusable URL answers with the reason and sends nothing', async () => {
+  for (const [voiceBaseUrl, reason] of [
+    ['', /URL is not set/],
+    ['not a url', /not a valid http/],
+    ['http://bob:s3cret@127.0.0.1:9/v1', /must not contain a user name or password/]
+  ] as const) {
+    await withVoiceBridge(
+      { config: { ...CUSTOM_VOICE, voiceBaseUrl }, transcribe: transcribeAudio },
+      async ({ controller, deps }) => {
+        await controller.handleIncomingUpdate(voiceUpdate(1, 'voice'))
+        const reply = deps.sentMessages.at(-1)?.text ?? ''
+        assert.match(reply, reason)
+        assert.equal(reply.includes('s3cret'), false)
+        assert.equal(deps.sentToBots.length, 0)
+      }
+    )
+  }
 })
 
 test("ffmpeg's own output reaches the log, not the sender", async () => {
   await withVoiceBridge(
     {
-      config: VOICE_ON,
-      voiceKey: VOICE_KEY,
+      config: CUSTOM_VOICE,
       transcribe: async () => {
-        throw new TranscriptionError('OpenAI error 415: Unsupported Media Type', 415)
+        throw new TranscriptionError('Custom endpoint error 415: Unsupported Media Type', 415)
       },
       transcode: async () => {
         throw new TranscodeError('ffmpeg could not convert the audio to WAV', 'STDERR-DETAIL moov atom not found')
@@ -4813,7 +4984,7 @@ test("ffmpeg's own output reaches the log, not the sender", async () => {
     async ({ controller, manager, deps }) => {
       await controller.handleIncomingUpdate(voiceUpdate(1, 'voice'))
       const reply = deps.sentMessages.at(-1)?.text ?? ''
-      assert.match(reply, /ffmpeg could not convert the audio to WAV$/)
+      assert.match(reply, /ffmpeg could not convert the audio to WAV\)$/)
       assert.equal(reply.includes('STDERR-DETAIL'), false)
       assert.match((await manager.exportLogs()).text, /STDERR-DETAIL/)
     }
@@ -4834,29 +5005,6 @@ test('the exported diagnostics show only the origin and path of the custom serve
       assert.equal(text.includes('s3cret'), false)
     })
   }
-})
-
-test('a non-format transcription error is not retried as WAV', async () => {
-  let transcodes = 0
-  await withVoiceBridge(
-    {
-      config: VOICE_ON,
-      voiceKey: VOICE_KEY,
-      transcribe: async () => {
-        throw new TranscriptionError('Custom endpoint error 500: backend exploded', 500)
-      },
-      transcode: async () => {
-        transcodes++
-        return Buffer.from('wav')
-      }
-    },
-    async ({ controller, deps, calls }) => {
-      await controller.handleIncomingUpdate(voiceUpdate(1, 'voice'))
-      assert.equal(calls.length, 1)
-      assert.equal(transcodes, 0)
-      assert.match(deps.sentMessages.at(-1)?.text ?? '', /backend exploded/)
-    }
-  )
 })
 
 test('voice settings: a save without them keeps them, a new key is stored, the panel sees only hasVoiceKey', async () => {

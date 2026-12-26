@@ -4,6 +4,7 @@
 
 import type { AuditAction } from './protocol'
 import type { RolePermission } from './roles'
+import type { VoiceUrlProblem } from './voice-url'
 
 export type PanelLanguage = 'en' | 'pt-BR' | 'es' | 'zh-CN'
 
@@ -146,7 +147,11 @@ export type PanelMessages = {
   transcriptionKey: string
   transcriptionBaseUrl: string
   transcriptionBaseUrlHint: string
+  voiceUrlProblem: Record<VoiceUrlProblem, string>
+  voiceUrlUnencrypted: string
   customModelPlaceholder: string
+  customModelHint: string
+  savedKeyDropped: string
   keySavedPlaceholder: string
   voiceSentTo: (provider: string, custom?: boolean) => string
   addKeyHint: string
@@ -425,8 +430,16 @@ const en: PanelMessages = {
   transcriptionKey: 'Transcription API key',
   transcriptionBaseUrl: 'Server base URL',
   transcriptionBaseUrlHint:
-    'OpenAI-compatible endpoint, e.g. http://127.0.0.1:8080/v1 for audio.cpp. The model below is the ID the server itself lists (see GET /v1/models).',
-  customModelPlaceholder: 'model id from the server (optional)',
+    'OpenAI-compatible endpoint, e.g. http://127.0.0.1:8080/v1 for audio.cpp.',
+  voiceUrlProblem: {
+    empty: 'Enter the server URL to save with voice messages on.',
+    invalid: 'This is not a valid http:// or https:// URL.',
+    credentials: 'Remove the user name and password from the URL; use the API key field.'
+  },
+  voiceUrlUnencrypted: 'Plain http to another machine: the audio and the API key travel unencrypted.',
+  customModelPlaceholder: 'model id from the server',
+  customModelHint: 'The ID the server itself lists (see GET /v1/models). Some servers, such as audio.cpp, require it.',
+  savedKeyDropped: 'Saving deletes the saved API key: it was typed for another server.',
   keySavedPlaceholder: '•••• (saved)',
   voiceSentTo: (provider, custom) =>
     custom
@@ -716,8 +729,16 @@ const ptBR: PanelMessages = {
   transcriptionKey: 'Chave de API da transcrição',
   transcriptionBaseUrl: 'URL base do servidor',
   transcriptionBaseUrlHint:
-    'Endpoint compatível com OpenAI, ex.: http://127.0.0.1:8080/v1 para o audio.cpp. O modelo abaixo é o ID do modelo do próprio servidor (veja GET /v1/models).',
-  customModelPlaceholder: 'ID do modelo do servidor (opcional)',
+    'Endpoint compatível com OpenAI, ex.: http://127.0.0.1:8080/v1 para o audio.cpp.',
+  voiceUrlProblem: {
+    empty: 'Informe a URL do servidor para salvar com as mensagens de voz ligadas.',
+    invalid: 'Esta não é uma URL http:// ou https:// válida.',
+    credentials: 'Tire o usuário e a senha da URL; use o campo da chave de API.'
+  },
+  voiceUrlUnencrypted: 'http simples para outra máquina: o áudio e a chave de API trafegam sem criptografia.',
+  customModelPlaceholder: 'ID do modelo do servidor',
+  customModelHint: 'O ID que o próprio servidor lista (veja GET /v1/models). Alguns servidores, como o audio.cpp, o exigem.',
+  savedKeyDropped: 'Salvar apaga a chave de API salva: ela foi digitada para outro servidor.',
   keySavedPlaceholder: '•••• (salva)',
   voiceSentTo: (provider, custom) =>
     custom
@@ -1008,8 +1029,16 @@ const es: PanelMessages = {
   transcriptionKey: 'Clave de API de transcripción',
   transcriptionBaseUrl: 'URL base del servidor',
   transcriptionBaseUrlHint:
-    'Endpoint compatible con OpenAI, p. ej. http://127.0.0.1:8080/v1 para audio.cpp. El modelo de abajo es el ID del modelo del propio servidor (ver GET /v1/models).',
-  customModelPlaceholder: 'ID del modelo del servidor (opcional)',
+    'Endpoint compatible con OpenAI, p. ej. http://127.0.0.1:8080/v1 para audio.cpp.',
+  voiceUrlProblem: {
+    empty: 'Escribe la URL del servidor para guardar con los mensajes de voz activados.',
+    invalid: 'Esta no es una URL http:// o https:// válida.',
+    credentials: 'Quita el usuario y la contraseña de la URL; usa el campo de la clave de API.'
+  },
+  voiceUrlUnencrypted: 'http simple hacia otra máquina: el audio y la clave de API viajan sin cifrar.',
+  customModelPlaceholder: 'ID del modelo del servidor',
+  customModelHint: 'El ID que lista el propio servidor (ver GET /v1/models). Algunos servidores, como audio.cpp, lo exigen.',
+  savedKeyDropped: 'Al guardar se borra la clave de API guardada: se escribió para otro servidor.',
   keySavedPlaceholder: '•••• (guardada)',
   voiceSentTo: (provider, custom) =>
     custom
@@ -1281,8 +1310,16 @@ const zhCN: PanelMessages = {
   transcriptionKey: '转写 API 密钥',
   transcriptionBaseUrl: '服务器基础 URL',
   transcriptionBaseUrlHint:
-    '兼容 OpenAI 的端点，例如 audio.cpp 的 http://127.0.0.1:8080/v1。下面的模型是服务器自己的模型 ID（见 GET /v1/models）。',
-  customModelPlaceholder: '服务器的模型 ID（可选）',
+    '兼容 OpenAI 的端点，例如 audio.cpp 的 http://127.0.0.1:8080/v1。',
+  voiceUrlProblem: {
+    empty: '语音消息开启时，请填写服务器 URL 后再保存。',
+    invalid: '这不是有效的 http:// 或 https:// URL。',
+    credentials: '请从 URL 中去掉用户名和密码；请使用 API 密钥字段。'
+  },
+  voiceUrlUnencrypted: '以明文 http 连接另一台机器：音频和 API 密钥传输时不加密。',
+  customModelPlaceholder: '服务器的模型 ID',
+  customModelHint: '服务器自己列出的 ID（见 GET /v1/models）。有些服务器（例如 audio.cpp）必须填写。',
+  savedKeyDropped: '保存会删除已保存的 API 密钥：它是为另一个服务器填写的。',
   keySavedPlaceholder: '•••• (已保存)',
   voiceSentTo: (provider, custom) =>
     custom

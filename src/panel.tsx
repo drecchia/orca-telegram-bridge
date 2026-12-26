@@ -54,6 +54,7 @@ import type {
 } from './protocol'
 import type { ReplyLanguageSetting } from './i18n'
 import { panelLanguage, tp, type PanelMessages } from './panel-i18n'
+import { parseVoiceUrl, sendsUnencrypted, voiceKeyDestination } from './voice-url'
 import {
   BUILT_IN_ROLE_IDS,
   FULL_ROLE_ID,
@@ -1278,6 +1279,14 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
   const followsAll = groupChoice.startsWith('all-')
   const voiceOn = read(voiceEnabledDraft)
   const voiceProvider = read(voiceProviderDraft)
+  const voiceBaseUrl = read(voiceBaseUrlDraft)
+  const voiceUrlProblem = voiceOn && voiceProvider === 'custom' ? parseVoiceUrl(voiceBaseUrl).problem : null
+  // The worker deletes the saved key when it would go to another server.
+  const voiceKeyKept =
+    bridge.config.hasVoiceKey &&
+    voiceKeyDestination(voiceProvider, voiceBaseUrl) ===
+      voiceKeyDestination(bridge.config.voiceProvider, bridge.config.voiceBaseUrl)
+  const voiceKeyTyped = read(voiceKeyDraft).trim() !== ''
   const msg = m()
 
   return (
@@ -1425,18 +1434,43 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
                 label={msg.transcriptionProvider}
                 value={voiceProvider}
                 options={VOICE_PROVIDER_OPTIONS}
-                onChange={(v) => edit(voiceProviderDraft, v as VoiceProvider)}
+                onChange={(v) => {
+                  // A model id means nothing to the other kind of server; going back restores the saved one.
+                  if ((v === 'custom') !== (voiceProvider === 'custom')) {
+                    set(voiceModelDraft, v === bridge.config.voiceProvider ? bridge.config.voiceModel : '')
+                  }
+                  edit(voiceProviderDraft, v as VoiceProvider)
+                }}
               />
               {voiceProvider === 'custom' && (
                 <Stack gap="xs">
                   <Input
                     label={msg.transcriptionBaseUrl}
-                    value={read(voiceBaseUrlDraft)}
+                    value={voiceBaseUrl}
                     placeholder="http://127.0.0.1:8080/v1"
                     onChange={(v) => edit(voiceBaseUrlDraft, v)}
                   />
                   <Text muted size="xs">
                     {msg.transcriptionBaseUrlHint}
+                  </Text>
+                  {voiceUrlProblem && (
+                    <Text tone="danger" size="xs">
+                      {msg.voiceUrlProblem[voiceUrlProblem]}
+                    </Text>
+                  )}
+                  {sendsUnencrypted(voiceBaseUrl) && (
+                    <Text tone="warning" size="xs">
+                      {msg.voiceUrlUnencrypted}
+                    </Text>
+                  )}
+                  <Input
+                    label={msg.transcriptionModel}
+                    value={read(voiceModelDraft)}
+                    placeholder={msg.customModelPlaceholder}
+                    onChange={(v) => edit(voiceModelDraft, v)}
+                  />
+                  <Text muted size="xs">
+                    {msg.customModelHint}
                   </Text>
                 </Stack>
               )}
@@ -1445,14 +1479,19 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
                 type="password"
                 value={read(voiceKeyDraft)}
                 placeholder={
-                  bridge.config.hasVoiceKey ? msg.keySavedPlaceholder : msg.voiceKeyPlaceholder[voiceProvider]
+                  voiceKeyKept ? msg.keySavedPlaceholder : msg.voiceKeyPlaceholder[voiceProvider]
                 }
                 onChange={(v) => edit(voiceKeyDraft, v)}
               />
               <Text muted size="xs">
                 {msg.voiceSentTo(VOICE_PROVIDER_LABEL[voiceProvider], voiceProvider === 'custom')}
               </Text>
-              {voiceProvider !== 'custom' && !bridge.config.hasVoiceKey && !read(voiceKeyDraft).trim() && (
+              {bridge.config.hasVoiceKey && !voiceKeyKept && !voiceKeyTyped && (
+                <Text tone="warning" size="xs">
+                  {msg.savedKeyDropped}
+                </Text>
+              )}
+              {voiceProvider !== 'custom' && !voiceKeyKept && !voiceKeyTyped && (
                 <Text muted size="xs">
                   {msg.addKeyHint}
                 </Text>
@@ -1495,15 +1534,11 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
                 {msg.proxyHint}
               </Text>
             </Stack>
-            {voiceOn && (
+            {voiceOn && voiceProvider !== 'custom' && (
               <Input
                 label={msg.transcriptionModel}
                 value={read(voiceModelDraft)}
-                placeholder={
-                  voiceProvider === 'custom'
-                    ? msg.customModelPlaceholder
-                    : VOICE_DEFAULT_MODEL[voiceProvider]
-                }
+                placeholder={VOICE_DEFAULT_MODEL[voiceProvider]}
                 onChange={(v) => edit(voiceModelDraft, v)}
               />
             )}
@@ -1524,7 +1559,7 @@ function bridgeEditor(bridge: BridgeView, botName: string, isBusy: boolean, conf
           )}
           <Row gap="xs" justify="between" wrap>
             <Row gap="xs">
-              <Button size="sm" disabled={isBusy} onPress={() => saveConfig(bridge, botName)}>
+              <Button size="sm" disabled={isBusy || voiceUrlProblem !== null} onPress={() => saveConfig(bridge, botName)}>
                 {msg.save}
               </Button>
               <Button size="sm" variant="ghost" disabled={isBusy} onPress={closeEditor}>
