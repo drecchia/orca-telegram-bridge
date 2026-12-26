@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.22.0](https://github.com/drecchia/orca-telegram-bridge/compare/v0.21.0...v0.22.0) (2026-12-26)
+
+
+### Features
+
+* **files:** pass videos, round videos and GIFs to the Orca bot ([29bfb24](https://github.com/drecchia/orca-telegram-bridge/commit/29bfb2454054c2382125a8937d5ad75b8a199bf4))
+* **files:** pass videos, round videos and GIFs to the Orca bot ([22e8a2f](https://github.com/drecchia/orca-telegram-bridge/commit/22e8a2f916e1da650b90d07158167aa8aec586e8))
+* **voice:** add custom OpenAI-compatible transcription provider ([75a8a7d](https://github.com/drecchia/orca-telegram-bridge/commit/75a8a7deba5bf8f744a9a890a92d7c6db36f8b97))
+* **voice:** custom OpenAI-compatible transcription provider (audio.cpp) ([9561c99](https://github.com/drecchia/orca-telegram-bridge/commit/9561c9939f6fb564baad29dc0530578bf8a05f92))
+* **voice:** retry WAV-only transcription servers via ffmpeg ([bb6f765](https://github.com/drecchia/orca-telegram-bridge/commit/bb6f7654d9751534f7248fae7b1570b504be527e))
+
+
+### Bug Fixes
+
+* **files:** keep the question when a replied-to file is too big; name and size-limit fixes for videos ([ad4fd13](https://github.com/drecchia/orca-telegram-bridge/commit/ad4fd1366584d8a79e22814fb62f932a902eaf80))
+* **voice:** convert only for custom servers and keep each API key to its server ([2cedc1f](https://github.com/drecchia/orca-telegram-bridge/commit/2cedc1f5176962351a368aaf55e1858160d584b7))
+* **voice:** harden the ffmpeg conversion and the custom server URL ([ca7e8a5](https://github.com/drecchia/orca-telegram-bridge/commit/ca7e8a5b87f822909ea05a39db445ccdf902fa8e))
+
 ## [0.21.0](https://github.com/drecchia/orca-telegram-bridge/compare/v0.20.0...v0.21.0) (2026-12-19)
 
 
