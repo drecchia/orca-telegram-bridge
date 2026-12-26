@@ -43,6 +43,39 @@ export type TelegramDocument = {
   file_size?: number
 }
 
+// A document, video, round video or GIF, all handled as one file.
+export type IncomingFile = TelegramDocument & { isVideo?: boolean }
+
+const VIDEO_EXT_BY_MIME: Record<string, string> = {
+  'video/mp4': '.mp4',
+  'video/quicktime': '.mov',
+  'video/webm': '.webm',
+  'video/x-matroska': '.mkv',
+  'video/x-msvideo': '.avi',
+  'video/mpeg': '.mpeg',
+  'video/3gpp': '.3gp',
+  'image/gif': '.gif'
+}
+
+// Telegram often sends a video without a name: it gets `fallback`, and an extension its type tells.
+function withVideoName(file: TelegramDocument, fallback: string): TelegramDocument {
+  const name = file.file_name || fallback
+  // An extension has a letter, so the ".5" of "Lesson 1.5" is not one.
+  if (/\.(?=\d*[a-z])[a-z0-9]+$/i.test(name)) return { ...file, file_name: name }
+  const mime = file.mime_type?.toLowerCase() ?? ''
+  return { ...file, file_name: name + (Object.hasOwn(VIDEO_EXT_BY_MIME, mime) ? VIDEO_EXT_BY_MIME[mime] : '.mp4') }
+}
+
+/** The one file a message carries besides photos and audio, or null. A GIF, which has both `animation` and `document`, counts once. */
+export function incomingFileOf(
+  msg: Pick<TelegramMessage, 'document' | 'video' | 'video_note' | 'animation'>
+): IncomingFile | null {
+  if (msg.video) return { ...withVideoName(msg.video, 'video'), isVideo: true }
+  if (msg.video_note) return { ...withVideoName(msg.video_note, 'video_note'), isVideo: true }
+  if (msg.animation) return withVideoName(msg.document ?? msg.animation, 'animation')
+  return msg.document ?? null
+}
+
 export type TelegramChatMember = {
   status: string
   user: TelegramUser
@@ -95,9 +128,14 @@ export type TelegramMessage = {
   forum_topic_created?: { name: string }
   photo?: TelegramPhotoSize[]
   document?: TelegramDocument
+  video?: TelegramDocument
+  // A round video; it never has a file name, a MIME type or a caption.
+  video_note?: TelegramDocument
+  // A GIF. Telegram also sets `document` to the same file.
+  animation?: TelegramDocument
   voice?: TelegramAudio
   audio?: TelegramAudio
-  // The items of one album (several photos or files sent together) share this id.
+  // The items of one album (several photos, videos or files sent together) share this id.
   media_group_id?: string
 }
 
@@ -117,6 +155,9 @@ export type TelegramExternalReply = {
   chat?: TelegramChat
   photo?: TelegramPhotoSize[]
   document?: TelegramDocument
+  video?: TelegramDocument
+  video_note?: TelegramDocument
+  animation?: TelegramDocument
   voice?: TelegramAudio
   audio?: TelegramAudio
 }
