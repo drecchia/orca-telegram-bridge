@@ -93,6 +93,79 @@ test('an OpenRouter request goes to its own path with the chosen model', async (
   })
 })
 
+test('a custom server gets the request at its own base URL, version path kept, no key needed', async () => {
+  await withServer(200, '{"text":"local words"}', async (origin, seen) => {
+    const text = await transcribeAudio(
+      params(`${origin}/v1`, { provider: 'custom', model: 'phonon-2', apiKey: '', fileName: 'voice.wav', mimeType: 'audio/wav' })
+    )
+    assert.equal(text, 'local words')
+    assert.equal(seen[0].path, '/v1/audio/transcriptions')
+    assert.equal(seen[0].auth, '')
+    assert.equal(field(seen[0].body, 'model'), 'phonon-2')
+    assert.equal(field(seen[0].body, 'response_format'), 'json')
+  })
+})
+
+test('a custom server with no model posts no model field; a bare host posts to /audio/transcriptions', async () => {
+  await withServer(200, '{"text":"ok"}', async (origin, seen) => {
+    await transcribeAudio(params(`${origin}/`, { provider: 'custom', model: '', apiKey: '' }))
+    assert.equal(seen[0].path, '/audio/transcriptions')
+    assert.equal(field(seen[0].body, 'model'), undefined)
+    assert.equal(seen[0].auth, '')
+  })
+  // A custom server that does want a key still gets the Bearer header.
+  await withServer(200, '{"text":"ok"}', async (origin, seen) => {
+    await transcribeAudio(params(`${origin}/v1/`, { provider: 'custom', model: 'm', apiKey: KEY }))
+    assert.equal(seen[0].path, '/v1/audio/transcriptions')
+    assert.equal(seen[0].auth, `Bearer ${KEY}`)
+  })
+})
+
+test('a custom provider without a usable URL rejects before any request', async () => {
+  for (const baseUrl of [undefined, '', 'not a url', 'ftp://127.0.0.1/x']) {
+    const err = await rejection(
+      transcribeAudio(params('http://127.0.0.1:9', { provider: 'custom', baseUrl, apiKey: '' }))
+    )
+    assert.ok(err instanceof TranscriptionError, `not a TranscriptionError for ${baseUrl}`)
+    if (err instanceof TranscriptionError) assert.equal(err.status, 0)
+  }
+})
+
+test('a custom URL with credentials is refused, and no URL error quotes the URL', async () => {
+  for (const baseUrl of [
+    'http://bob:s3cret@127.0.0.1:9/v1',
+    'http://s3cret@127.0.0.1:9/v1',
+    'http://bob:s3cret@',
+    'example.org?key=s3cret',
+    'ftp://127.0.0.1/s3cret'
+  ]) {
+    const err = await rejection(transcribeAudio(params(baseUrl, { provider: 'custom', apiKey: '' })))
+    assert.ok(err instanceof TranscriptionError)
+    if (err instanceof TranscriptionError) {
+      assert.match(err.message, /^Custom transcription server URL /)
+      assert.equal(err.message.includes('s3cret'), false, err.message)
+    }
+  }
+})
+
+test('an IPv6 server is requested by its address without brackets', async () => {
+  // Node accepts "[::1]" too; the runtime Orca runs workers in does not, so check what is passed.
+  const realRequest = http.request
+  const hosts: unknown[] = []
+  http.request = ((options: http.RequestOptions) => {
+    hosts.push(options.hostname)
+    throw new Error('stop here')
+  }) as unknown as typeof http.request
+  try {
+    for (const baseUrl of ['http://[::1]:8080/v1', 'http://127.0.0.1:8080/v1']) {
+      await rejection(transcribeAudio(params(baseUrl, { provider: 'custom', apiKey: '' })))
+    }
+  } finally {
+    http.request = realRequest
+  }
+  assert.deepEqual(hosts, ['::1', '127.0.0.1'])
+})
+
 test('a 401 becomes a TranscriptionError with status 401, the provider reason and no key', async () => {
   const body = JSON.stringify({ error: { message: `Incorrect API key provided: ${KEY}` } })
   await withServer(401, body, async (baseUrl) => {

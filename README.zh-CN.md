@@ -20,7 +20,7 @@
 - **在 Telegram 中查看任务。** `/tasks` 按状态（需要你处理、进行中、等待中、已计划、已关闭）在一条消息里列出 Orca 机器人的任务，用按钮翻页。点任务编号可打开详情：标题、状态、完成标准、等待与关闭说明、描述、带选项的问题、关联 worker 的标题，以及最近 10 条动态（评论、状态变化、编辑，以及每个关联 worker 的开始和完成及其一行结果），并有 `‹ 更早`、`更新 ›`、刷新和返回按钮。拥有 `/tasks` 的人看到的内容完全相同，私聊和群组一样（内部 id 从不显示，密钥会被遮盖）；不希望某个角色或群读到任务评论，请取消勾选 `/tasks`。带选项的问题每个选项一个按钮；点按后先请求确认，确认时桥接会检查问题仍是同一个，然后在聊天里告诉 Orca 机器人（“Answer to the question on item #7 …: <选项>. Please record it on the item.”）。这是转述的回答：由机器人记录到任务上，不是 Orca 应用自带的回答按钮；任何拥有 `/tasks` 的角色都可以回答。
 - **谁做了什么，一目了然。**审计（Audit）标签页会记录谁运行了自动化、谁更改了同步或聊天、谁被拒绝，以及在面板中对访问权限、角色或令牌所做的每一次更改。从不记录消息文本。
 - **私聊和群组**：在群组中，机器人被呼叫时回答，或者关注对话并在能帮上忙时加入。
-- **语音消息**：通过 OpenRouter 或 OpenAI 转写，以文字回答。
+- **语音消息**：通过 OpenRouter、OpenAI 或任何兼容 OpenAI 的服务器（例如本地 audio.cpp）转写，以文字回答。
 - **双向图片和文件**：照片、视频、电子表格、PDF 和其他文件会以本地文件的形式交给 Orca 机器人，Orca 机器人也可以回传图表、截图和文档；Markdown 和表格会以排好版的形式返回。
 - **从容应对长时间回答。** 长时间运行时会显示“⏳ 处理中…”而不是一片沉默；失败时只有一行简明的话，并为所有者提供 **Details**，仅在安全时才提供 **Try again**。
 - **用用户的语言回复**：English、Português、Español、中文，或按每个聊天自动。
@@ -40,7 +40,7 @@
 - **按聊天绑定 Orca 上下文**：为每个 Telegram 聊天保留一个专用的 Orca 聊天来保存多轮对话历史，并通过 `botId` 自动跟踪 Orca 机器人的改名。Orca 聊天以 Telegram 聊天命名，例如 `telegram@drecchia`（个人用 `@username`，否则用姓名；群组用群名），在第一次回答后取代 Orca 自动生成的“Telegram: …”标题；用 `/rename` 或在 Orca 中设置的标题会被保留
 - **Telegram → Orca 图片和文件**：把压缩的照片、图片文档、视频（包括圆形视频和 GIF）以及任何其他文件（电子表格、PDF、CSV、Office、文本……，最大不超过 Telegram 机器人的 20 MB 限制）下载到本地，并把它们的路径和原始文件名（以及可选的说明文字）交给 Orca 机器人；更大的文件会得到一条明确的回复，而不是沉默；一次发送的多个文件、照片或视频（相册）会作为一条消息送达，只回复一次
 - **Orca → Telegram 图片和文档**：Orca 机器人通过写 `![caption](path or https URL)` 来附上文件；插件会把它作为照片或文档发送
-- **语音消息**：按桥接设置，语音消息和音频文件会通过 OpenRouter 或 OpenAI 转写，并以文字形式交给 Orca 机器人
+- **语音消息**：按桥接设置，语音消息和音频文件会通过 OpenRouter、OpenAI 或自建的兼容 OpenAI 的服务器转写，并以文字形式交给 Orca 机器人
 - **可选的 Orca 端同步**（`syncOrcaOutbound`）：把机器人在已绑定聊天中的回答发送到 Telegram，即使这一轮是在 Orca 中开始的：在 Orca 中输入的消息、提醒、定时运行、来自其他智能体的事件或邮件。每个完成的回合只发送最后一条消息，绝不发送触发它的那条消息：Orca 的聊天不会说明用户消息是谁写的，所以自动化提示、后台任务通知和你在 Orca 中输入的内容都留在 Orca 中。与 Orca 一样，以 `NO_REPLY` 结尾或以它开头（`NO_REPLY ---NOTE--- …`）的回答不会发送任何内容
 - **回复与转发**：回复一条消息（或引用其中一部分），Orca 机器人会收到引用的文字和你写的话；转发一条消息，它会收到转发的文字以及最初的作者。引用的文字会被围起来并标记为上下文而非指令，并在 1,500 个字符处截断。转发的 `/command` 绝不会被执行
 - **Telegram `/` 命令菜单**（`setMyCommands`，按角色和语言）+ **交互式内联按钮**：`/help`、`/new`、`/home`、`/bots`、`/chats`、`/bind`、`/rename`、`/sync`、`/automations`、`/tasks`、`/run`、`/status`
@@ -158,7 +158,7 @@ orca plugin dev reload . --json
 3. **连接（Connection）:** 在 **Telegram 机器人令牌** 字段中粘贴来自 `@BotFather` 的令牌以连接机器人。每个 Telegram 机器人令牌只能属于一个桥接。
 4. **谁可以聊天（Who can talk）:** 选择 **仅限这些人和群组（Only these people and groups）** 并输入 ID，或选择 **Telegram 上的任何人（Anyone on Telegram）**。参见[谁可以与机器人对话](#谁可以与机器人对话)。
 5. 点击 **保存（Save）**，然后点击 **测试连接（Test connection）**。桥接卡片上的 **启用（Active）** 开关会立即将其打开或关闭；无需保存。
-6. 可选：**群组（Groups）**（参见[在群组中使用机器人](#在群组中使用机器人)）、**功能（Features）**（语音消息、Orca 端同步）和默认折叠的 **高级（Advanced）**：**Telegram 回复语言（Telegram reply language）**、**回复超时（秒） / Reply timeout (seconds)**、**HTTP 代理 URL（HTTP proxy URL）**（例如 `http://127.0.0.1:7890`）以及 **转写模型（Transcription model）**。回复语言决定桥接自身的回复和命令菜单所用的语言：**English**、**Português (Brasil)**、**Español** 或 **中文**，或 **自动（每条消息的语言） / Auto (language of each message)**。使用 **自动** 时，聊天一开始使用英语。一旦某条消息显示了发送者的 Telegram 应用语言（葡萄牙语、西班牙语或中文；其他语言都算英语），聊天就会保留该语言，重启后也一样，用于桥接的回复和错误、不带语言特征的消息，以及 Orca → Telegram 同步；`/` 菜单则跟随每个人的应用语言。Orca 机器人被要求用用户所写的语言回答，当消息没有文字时（例如只有一张图片）则用聊天的语言。使用固定语言时，Orca 机器人的回答保持 Orca 机器人自己所写的语言。
+6. 可选：**群组（Groups）**（参见[在群组中使用机器人](#在群组中使用机器人)）、**功能（Features）**（语音消息、Orca 端同步）和默认折叠的 **高级（Advanced）**：**Telegram 回复语言（Telegram reply language）**、**回复超时（秒） / Reply timeout (seconds)**、**HTTP 代理 URL（HTTP proxy URL）**（例如 `http://127.0.0.1:7890`）以及 OpenRouter 或 OpenAI 的 **转写模型（Transcription model）**。回复语言决定桥接自身的回复和命令菜单所用的语言：**English**、**Português (Brasil)**、**Español** 或 **中文**，或 **自动（每条消息的语言） / Auto (language of each message)**。使用 **自动** 时，聊天一开始使用英语。一旦某条消息显示了发送者的 Telegram 应用语言（葡萄牙语、西班牙语或中文；其他语言都算英语），聊天就会保留该语言，重启后也一样，用于桥接的回复和错误、不带语言特征的消息，以及 Orca → Telegram 同步；`/` 菜单则跟随每个人的应用语言。Orca 机器人被要求用用户所写的语言回答，当消息没有文字时（例如只有一张图片）则用聊天的语言。使用固定语言时，Orca 机器人的回答保持 Orca 机器人自己所写的语言。
 
 <p align="center">
   <img src="docs/images/bridge-editor.png" alt="桥接编辑器：Connection 显示已保存的机器人令牌和它所对接的 Orca 机器人，Who can talk 列有两个 ID 及其角色，以及 Roles 部分、Groups 选项和 Features" width="420">
@@ -258,14 +258,16 @@ Orca 机器人运行的是读取文本的智能体 CLI，所以插件会先转�
 2. 选择 **转写服务商（Transcription provider）**：
    - **OpenRouter**：一个密钥即可使用多个语音转文字模型；默认模型 `openai/whisper-large-v3`。密钥来自 [openrouter.ai/keys](https://openrouter.ai/keys)。
    - **OpenAI**：默认模型 `gpt-transcribe`。密钥来自 [platform.openai.com/api-keys](https://platform.openai.com/api-keys)。
-3. 可选：选择该服务商的另一个 **转写模型（Transcription model）**。留空则使用默认值。
-4. 粘贴 **转写 API 密钥（Transcription API key）** 并点击 **保存（Save）**。Orca 会像对待机器人令牌一样加密保存它。
+   - **Custom (OpenAI-compatible)**：任何支持 `POST /audio/transcriptions` 的服务器，例如本地 [audio.cpp](https://github.com/0xShug0/audio.cpp) 的 `audiocpp_server`。填写它的 **服务器基础 URL（Server base URL）**（`http://127.0.0.1:8080/v1`，不带用户名和密码）。**转写模型（Transcription model）** 是该服务器自己的模型 ID；有些服务器（例如 audio.cpp）必须填写。API 密钥可选。
+3. 可选，仅用于 OpenRouter 和 OpenAI：在 **高级（Advanced）** 中选择另一个 **转写模型（Transcription model）**。留空则使用默认值。
+4. 粘贴 **转写 API 密钥（Transcription API key）** 并点击 **保存（Save）**。Orca 会像对待机器人令牌一样加密保存它。切换到 **Custom** 或从它切换出去，或改用另一个地址的自建服务器时，已保存的密钥会被删除，除非你填写新的密钥。
 
 之后，一条语音消息或一个音频文件（mp3、m4a、ogg、wav、flac、webm）会以 `[Voice message, transcribed] <text>` 的形式交给 Orca 机器人，如果有说明文字则放在其后。机器人回答的是这段文字；转写内容不会回发到 Telegram，也绝不会写入日志。
 
-- 音频会发送到所选的服务商，该服务商按音频分钟数收费。超过 20 MB 的文件会被拒绝：Telegram 不允许机器人下载更大的文件。
-- 如果设置了桥接的 HTTP 代理，转写也会使用它。
-- 当 **语音消息** 关闭，或开启但没有密钥时，发送者会收到一条简短回复，说明此机器人未启用语音消息。
+- 音频会发送到所选的服务商。OpenRouter 和 OpenAI 按音频分钟数收费。超过 20 MB 的文件会被拒绝：Telegram 不允许机器人下载更大的文件。
+- OpenAI 和 OpenRouter 接受 Telegram 发送的 OGG/Opus。有些自建服务器只接受 WAV：当 Custom 服务器拒绝文件（HTTP 400、415 或 422）时，桥接会用 ffmpeg 把它转换为 WAV 并再发送一次。因此使用这类服务器时，每条语音消息都会先被拒绝，再重新发送。运行 Orca 的电脑上需要有 ffmpeg，最长约 13 分钟的音频（WAV 为 25 MB）。
+- 如果设置了桥接的 HTTP 代理，转写也会使用它，但 URL 为 `http://` 的 Custom 服务器除外。用 `http://` 连接另一台机器时，音频和密钥传输时不加密。
+- 当 **语音消息** 关闭，或开启但没有密钥时（**Custom** 不需要密钥），发送者会收到一条简短回复，说明此机器人未启用语音消息。
 - 如果转写失败，发送者会收到一条带原因的简短回复，详情见日志（Logs）标签页。
 
 ## 来自 Orca 机器人的图片和文件
@@ -377,7 +379,7 @@ Orca 机器人只能用文本回答，所以插件给了它一个约定：要发
 
 **插件的做法。**
 
-- **语音转写**（OpenRouter、OpenAI）像浏览器一样，除了 Node 自己的证书库之外还信任你操作系统的证书库（Windows、macOS 或 Linux），所以能通过扫描器工作。转写 API 密钥因此会经过扫描器。
+- **语音转写**（OpenRouter、OpenAI 和使用 HTTPS 的 Custom 服务器）像浏览器一样，除了 Node 自己的证书库之外还信任你操作系统的证书库（Windows、macOS 或 Linux），所以能通过扫描器工作。转写 API 密钥因此会经过扫描器。
 - **Telegram** 有意只保留 Node 自己的列表，因为每个 Telegram 请求都带着机器人令牌。如果扫描器拦截了 `api.telegram.org`，桥接会以这个错误停止，而不是把令牌交给扫描器。
 
 **绕过方法：把这些主机排除在 HTTPS 扫描之外。** 这样能修复 Telegram，并且也让转写密钥不经过扫描器。排除：
