@@ -36,7 +36,7 @@ import {
 import * as main from './worker'
 import type { BridgeDeps, BridgeManager, BridgeRuntime } from './worker'
 import { TranscriptionError, type TranscribeParams } from './transcribe'
-import type { VoiceTranscoder } from './voice-transcode'
+import { TranscodeError, type VoiceTranscoder } from './voice-transcode'
 
 function makeMockDeps(overrides: Partial<{ telegram: Partial<TelegramClient>; orcaCli: Partial<OrcaCliRunner> }> = {}) {
   const sentMessages: {
@@ -4796,6 +4796,44 @@ test('a format rejection with no working ffmpeg answers with the reason and retr
       assert.match(reply, /ffmpeg is not installed/)
     }
   )
+})
+
+test("ffmpeg's own output reaches the log, not the sender", async () => {
+  await withVoiceBridge(
+    {
+      config: VOICE_ON,
+      voiceKey: VOICE_KEY,
+      transcribe: async () => {
+        throw new TranscriptionError('OpenAI error 415: Unsupported Media Type', 415)
+      },
+      transcode: async () => {
+        throw new TranscodeError('ffmpeg could not convert the audio to WAV', 'STDERR-DETAIL moov atom not found')
+      }
+    },
+    async ({ controller, manager, deps }) => {
+      await controller.handleIncomingUpdate(voiceUpdate(1, 'voice'))
+      const reply = deps.sentMessages.at(-1)?.text ?? ''
+      assert.match(reply, /ffmpeg could not convert the audio to WAV$/)
+      assert.equal(reply.includes('STDERR-DETAIL'), false)
+      assert.match((await manager.exportLogs()).text, /STDERR-DETAIL/)
+    }
+  )
+})
+
+test('the exported diagnostics show only the origin and path of the custom server URL', async () => {
+  const cases = [
+    ['https://bob:s3cret@voice.example.org:8443/v1?key=s3cret#s3cret', 'https://voice.example.org:8443/v1'],
+    ['bob:s3cret@voice.example.org/v1', '<invalid URL>'],
+    ['http://127.0.0.1:8080/v1', 'http://127.0.0.1:8080/v1'],
+    ['', '']
+  ]
+  for (const [voiceBaseUrl, shown] of cases) {
+    await withVoiceBridge({ config: { voiceEnabled: true, voiceProvider: 'custom', voiceBaseUrl } }, async ({ manager }) => {
+      const { text } = await manager.exportLogs()
+      assert.ok(text.includes(`"voiceBaseUrl":${JSON.stringify(shown)}`), `not found: ${shown}`)
+      assert.equal(text.includes('s3cret'), false)
+    })
+  }
 })
 
 test('a non-format transcription error is not retried as WAV', async () => {

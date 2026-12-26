@@ -623,6 +623,18 @@ function maskProxyCredentials(proxyUrl: string): string {
   return proxyUrl.replace(/\/\/[^/@]*@/, '//<redacted>@')
 }
 
+// Origin and path only: a server URL can carry credentials or a key in its query.
+function urlWithoutSecrets(raw: string): string {
+  if (!raw) return ''
+  try {
+    const url = new URL(raw)
+    if (url.protocol === 'http:' || url.protocol === 'https:') return `${url.origin}${url.pathname}`
+  } catch {
+    // Not a URL: nothing in it is known to be safe.
+  }
+  return '<invalid URL>'
+}
+
 function fileTimestamp(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(
@@ -1365,7 +1377,11 @@ export class BridgeRuntime {
 
   // This bridge's part of the exported diagnostics header; the token is never in it.
   exportLines(): string[] {
-    const config = { ...this.config, proxyUrl: maskProxyCredentials(this.config.proxyUrl) }
+    const config = {
+      ...this.config,
+      proxyUrl: maskProxyCredentials(this.config.proxyUrl),
+      voiceBaseUrl: urlWithoutSecrets(this.config.voiceBaseUrl)
+    }
     return [
       `Bridge: ${this.config.name} (${this.id})`,
       `  Status: ${this.status}${this.pollAbort ? ' (polling)' : ''}`,

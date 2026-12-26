@@ -20,13 +20,19 @@ and choose its own provider, model and API key.
   - Custom: any OpenAI-compatible server at the bridge's `voiceBaseUrl` (OpenAI-SDK style `…/v1`),
     e.g. a local audio.cpp `audiocpp_server` on `http://127.0.0.1:8080/v1`. The API key is optional
     (no `Authorization` header when empty) and the model is the server's own id (no `model` field
-    when empty). Plain `http://` is allowed for localhost servers.
+    when empty). Plain `http://` is allowed for localhost servers. A URL with a user name or password
+    is refused. Errors and logs never quote the URL; the exported diagnostics show only its origin and path.
   - No language hint is sent (auto-detect; the two APIs name the field differently).
 - "OpenAI-compatible" fixes the endpoint shape, not the codecs: OpenAI and OpenRouter accept `ogg`
   as sent by Telegram, but servers like audio.cpp without its `audio_decode` frontend want WAV.
   The file goes as sent first; a format rejection (HTTP 415, or a 400/422 about format/codec)
   retries once as 16 kHz mono WAV made by ffmpeg (`voice-transcode.ts`, a soft dependency), and
   the bridge sends WAV from then on. Without ffmpeg the sender gets the conversion error.
+- The conversion reads only ogg, mp3, m4a/mp4, wav, flac, webm and aac, and only the downloaded file:
+  a playlist that points to other files is refused. A WAV of 25 MB or more (about 13 minutes) is refused
+  as too large, never sent cut. The sender gets a short reason; ffmpeg's own output goes only to the log,
+  without the temp folder's path. An aborted or timed-out ffmpeg is killed, and the chat goes on after at
+  most 5 more seconds even if it does not exit.
 - The bridge's HTTP proxy, when set, is used for the transcription call too.
 - Voice off, or on without an API key: the sender gets a short localized reply that voice
   messages are not enabled for this bot; nothing reaches the Orca bot.

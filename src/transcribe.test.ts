@@ -131,6 +131,41 @@ test('a custom provider without a usable URL rejects before any request', async 
   }
 })
 
+test('a custom URL with credentials is refused, and no URL error quotes the URL', async () => {
+  for (const baseUrl of [
+    'http://bob:s3cret@127.0.0.1:9/v1',
+    'http://s3cret@127.0.0.1:9/v1',
+    'http://bob:s3cret@',
+    'example.org?key=s3cret',
+    'ftp://127.0.0.1/s3cret'
+  ]) {
+    const err = await rejection(transcribeAudio(params(baseUrl, { provider: 'custom', apiKey: '' })))
+    assert.ok(err instanceof TranscriptionError)
+    if (err instanceof TranscriptionError) {
+      assert.match(err.message, /^Custom transcription server URL /)
+      assert.equal(err.message.includes('s3cret'), false, err.message)
+    }
+  }
+})
+
+test('an IPv6 server is requested by its address without brackets', async () => {
+  // Node accepts "[::1]" too; the runtime Orca runs workers in does not, so check what is passed.
+  const realRequest = http.request
+  const hosts: unknown[] = []
+  http.request = ((options: http.RequestOptions) => {
+    hosts.push(options.hostname)
+    throw new Error('stop here')
+  }) as unknown as typeof http.request
+  try {
+    for (const baseUrl of ['http://[::1]:8080/v1', 'http://127.0.0.1:8080/v1']) {
+      await rejection(transcribeAudio(params(baseUrl, { provider: 'custom', apiKey: '' })))
+    }
+  } finally {
+    http.request = realRequest
+  }
+  assert.deepEqual(hosts, ['::1', '127.0.0.1'])
+})
+
 test('isAudioFormatError spots codec rejections, not other failures', () => {
   assert.equal(isAudioFormatError(new TranscriptionError('x error 415: Unsupported Media Type', 415)), true)
   assert.equal(isAudioFormatError(new TranscriptionError('x error 400: only WAV files are supported', 400)), true)

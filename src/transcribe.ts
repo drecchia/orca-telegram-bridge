@@ -68,15 +68,19 @@ function providerUrl(provider: VoiceProvider, baseUrl?: string): URL {
   if (provider === 'custom') {
     // OpenAI-SDK convention: the configured base already carries the version path
     // (http://127.0.0.1:8080/v1), so only /audio/transcriptions is appended.
+    // The URL may hold secrets and these errors reach the Telegram sender: never quote it.
     if (!baseUrl?.trim()) throw new TranscriptionError('Custom transcription has no server URL', 0)
     let base: URL
     try {
       base = new URL(baseUrl.trim())
     } catch {
-      throw new TranscriptionError(`Custom transcription URL is not a URL: ${baseUrl.trim()}`, 0)
+      throw new TranscriptionError('Custom transcription server URL is not a valid URL', 0)
     }
     if (base.protocol !== 'https:' && base.protocol !== 'http:') {
-      throw new TranscriptionError(`Custom transcription URL must be http(s): ${baseUrl.trim()}`, 0)
+      throw new TranscriptionError('Custom transcription server URL must start with http:// or https://', 0)
+    }
+    if (base.username || base.password) {
+      throw new TranscriptionError('Custom transcription server URL must not contain a user name or password', 0)
     }
     const prefix = base.pathname.replace(/\/+$/, '')
     return new URL(`${prefix}/audio/transcriptions${base.search}`, base.origin)
@@ -169,7 +173,9 @@ export function transcribeAudio(params: TranscribeParams): Promise<string> {
     const request: typeof https.request = secure ? https.request : http.request
     const req = request(
       {
-        hostname: url.hostname,
+        // Orca's worker runtime looks up "[::1]" as a name, so an IPv6 address goes without brackets;
+        // the proxy's CONNECT target needs them.
+        hostname: agent ? url.hostname : url.hostname.replace(/^\[|\]$/g, ''),
         port: url.port || (secure ? 443 : 80),
         path: `${url.pathname}${url.search}`,
         method: 'POST',
